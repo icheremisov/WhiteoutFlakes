@@ -96,6 +96,10 @@ f32 LinearToSrgb(f32 l) {
     return static_cast<f32>(Gam(l));
 }
 
+f32 Wc3GammaBlend(GxMatAlpha mode, f32 source, f32 alpha, f32 background) {
+    return static_cast<f32>(Reference(renderer::bls::BlendFor(mode), source, alpha, background));
+}
+
 GammaError EstimateGammaError(GxMatAlpha mode, f32 background, f32 fittedBackground) {
     const gfx::BlendDesc blend = renderer::bls::BlendFor(mode);
     constexpr int kSteps = 32;

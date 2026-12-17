@@ -19,6 +19,13 @@ f32 SrgbToLinear(f32 g);
 /// The inverse of SrgbToLinear, as Unity's `Mathf.LinearToGammaSpace`.
 f32 LinearToSrgb(f32 l);
 
+/// Warcraft III's result of @p mode for a source of gamma value @p source and
+/// alpha @p alpha over a background of gamma value @p background: the
+/// renderer's own blend factors (`BlendFor`) applied to gamma values, clamped.
+/// One colour channel; the factors read the source channel and the grey
+/// background alone.
+f32 Wc3GammaBlend(renderer::bls::GxMatAlpha mode, f32 source, f32 alpha, f32 background);
+
 struct GammaError {
     /// The largest difference over the grid, in 8-bit gamma units.
     f32 maxAbs8 = 0;

@@ -20,6 +20,9 @@ struct Model;
 namespace whiteout::flakes::renderer::model {
 struct MaterialData;
 }
+namespace whiteout::flakes::renderer::bls {
+enum class GxMatAlpha : u8;
+}
 
 namespace whiteout::flakes::tools::unity_export {
 
@@ -59,6 +62,9 @@ struct MaterialClip {
 ::whiteout::models::gltf::json::Value LayersJson(const mdx::Model& model,
                                                  const std::vector<renderer::model::MaterialData>& materials,
                                                  const UnityExportOptions& options, UnityReport& report);
+
+/// The `gxAlpha` name of a blend mode, as the `.wc3fx` writes it.
+const char* GxAlphaName(renderer::bls::GxMatAlpha alpha);
 
 /// The colour of Warcraft III player @p player, red first; an unknown player is red.
 std::array<u8, 3> PlayerColor(u32 player);

@@ -6,9 +6,11 @@
 #include "whiteout/flakes/content_provider.h"
 
 #include <whiteout/models/mdx/types.h>
+#include <whiteout/textures/blp/writer.h>
 #include <whiteout/textures/png/writer.h>
 #include <whiteout/textures/texture.h>
 
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <string>
@@ -48,6 +50,27 @@ inline std::vector<u8> SolidPng() {
     for (u8& byte : texture.mipData(0))
         byte = 200;
     return textures::png::Writer().write(texture);
+}
+
+/// A 16x16 RGBA8 gradient with a soft alpha disc: red grows along u, green along
+/// v, and alpha falls off from the centre, so a blend, an additive and a UV
+/// slide each show in a frame comparison.
+inline textures::Texture GradientTexture() {
+    constexpr u32 n = 16;
+    textures::Texture texture = textures::Texture::create2D(textures::PixelFormat::RGBA8, n, n, 1);
+    auto bytes = texture.mipData(0);
+    for (u32 y = 0; y < n; ++y)
+        for (u32 x = 0; x < n; ++x) {
+            const f32 u = (static_cast<f32>(x) + 0.5f) / n, v = (static_cast<f32>(y) + 0.5f) / n;
+            const f32 d = std::sqrt((u - 0.5f) * (u - 0.5f) + (v - 0.5f) * (v - 0.5f)) * 2.0f;
+            const f32 a = std::clamp(1.2f - d, 0.0f, 1.0f);
+            u8* px = &bytes[(y * n + x) * 4];
+            px[0] = static_cast<u8>(255 * u);
+            px[1] = static_cast<u8>(255 * v);
+            px[2] = 96;
+            px[3] = static_cast<u8>(255 * a);
+        }
+    return texture;
 }
 
 /// One quad over one bone, one Blend layer per texture (`Textures\Quad.blp`,
@@ -409,6 +432,80 @@ inline mdx::Model LayeredEffect() {
     mdx::Geoset second = model.geosets[0];
     second.materialId = 1;
     model.geosets.push_back(std::move(second));
+    return model;
+}
+
+/// The model for a frame-by-frame comparison with the Unity import: camera
+/// `Camera01`, three Unshaded quads side by side whose single layers are None,
+/// Blend and Additive, and one sequence `Stand` (0-2000, looping) that moves
+/// and turns the root bone, fades the Blend and Additive layers and slides the
+/// Blend layer's UVs. Lit layers stay out: Unity's lighting only approximates
+/// the renderer's.
+inline mdx::Model CompareEffect() {
+    using I = mdx::InterpolationType;
+    mdx::Model model = QuadEffect();
+    model.modelName = "compare_effect";
+    model.sequences.clear();
+    mdx::Sequence stand;
+    stand.name = "Stand";
+    stand.intervalStart = 0;
+    stand.intervalEnd = 2000;
+    stand.flags = mdx::Sequence::Flag::None;
+    model.sequences.push_back(stand);
+    model.modelExtent.minimum = Vector3f{-130, -1, 0};
+    model.modelExtent.maximum = Vector3f{130, 1, 64};
+    model.modelExtent.boundsRadius = 150.0f;
+    model.sequences[0].extent = model.modelExtent;
+
+    const mdx::Layer::FilterMode modes[3] = {mdx::Layer::FilterMode::None, mdx::Layer::FilterMode::Blend,
+                                             mdx::Layer::FilterMode::Additive};
+    const mdx::Geoset quad = model.geosets[0];
+    model.materials.clear();
+    model.geosets.clear();
+    for (u32 i = 0; i < 3; ++i) {
+        mdx::Layer layer;
+        layer.filterMode = modes[i];
+        layer.shadingFlags = mdx::Layer::ShadingFlag::Unshaded;
+        layer.textureId = 0;
+        layer.textureAnimationId = i == 1 ? 0 : 0xFFFFFFFFu;
+        layer.alpha = 1.0f;
+        if (i > 0)
+            layer.alphaTracks = FixtureTrack<f32>(I::Linear, {0, 1000, 2000}, {1.0f, 0.25f, 1.0f});
+        mdx::Material material;
+        material.layers.push_back(layer);
+        model.materials.push_back(material);
+
+        // The quad faces -y, the camera's side; centred at x = -100, 0, 100.
+        const f32 cx = -100.0f + 100.0f * static_cast<f32>(i);
+        mdx::Geoset geoset = quad;
+        geoset.vertexPositions = {{cx - 32, 0, 0}, {cx + 32, 0, 0}, {cx + 32, 0, 64}, {cx - 32, 0, 64}};
+        geoset.vertexNormals = {{0, -1, 0}, {0, -1, 0}, {0, -1, 0}, {0, -1, 0}};
+        geoset.textureCoordinateSets = {{{0, 0}, {1, 0}, {1, 1}, {0, 1}}};
+        geoset.materialId = i;
+        geoset.extent = model.modelExtent;
+        model.geosets.push_back(std::move(geoset));
+    }
+
+    mdx::Node& root = model.bones[0].node;
+    root.name = "Base";
+    root.translationTracks = FixtureTrack<Vector3f>(I::Linear, {0, 1000, 2000},
+                                                    {{0, 0, 0}, {0, 0, 30}, {0, 0, 0}});
+    root.rotationTracks = FixtureTrack<Quaternion>(I::Linear, {0, 1000, 2000},
+                                                   {Quaternion{0, 0, 0, 1}, AxisAngle({0, 1, 0}, 25),
+                                                    Quaternion{0, 0, 0, 1}});
+
+    mdx::TextureAnimation uv;
+    uv.translationTracks = FixtureTrack<Vector3f>(I::Linear, {0, 2000}, {{0, 0, 0}, {0.5f, 0.25f, 0}});
+    model.textureAnimations.push_back(uv);
+
+    mdx::Camera camera;
+    camera.name = "Camera01";
+    camera.position = Vector3f{0, -400, 60};
+    camera.targetPosition = Vector3f{0, 0, 40};
+    camera.fieldOfView = 0.9f;
+    camera.nearClippingPlane = 16.0f;
+    camera.farClippingPlane = 2000.0f;
+    model.cameras.push_back(camera);
     return model;
 }
 

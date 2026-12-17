@@ -96,6 +96,25 @@ json::Value Vec(const Vector3f& v) {
     return out;
 }
 
+/// `cameras`: the model's static cameras in Unity space. An animated track is
+/// not exported; the report says so.
+json::Value CamerasJson(const mdx::Model& model, const UnitySpace& space, UnityReport& report) {
+    json::Value cameras = json::Value::array();
+    for (const mdx::Camera& camera : model.cameras) {
+        json::Value entry = json::Value::object();
+        entry.set("name", json::Value::string(camera.name));
+        entry.set("position", Vec(ToUnityPosition(space, camera.position)));
+        entry.set("target", Vec(ToUnityPosition(space, camera.targetPosition)));
+        entry.set("fovDiagonal", json::Value::number(camera.fieldOfView));
+        entry.set("near", json::Value::number(camera.nearClippingPlane * space.unitScale));
+        entry.set("far", json::Value::number(camera.farClippingPlane * space.unitScale));
+        cameras.push(std::move(entry));
+        if (camera.positionTracks.isUsed || camera.targetPositionTracks.isUsed || camera.targetRotationTracks.isUsed)
+            report.Add("camera", camera.name, "animation not exported");
+    }
+    return cameras;
+}
+
 json::Value NodesJson(const UnityNodeTable& table) {
     using Flag = mdx::Node::NodeFlag;
     json::Value nodes = json::Value::array();
@@ -321,7 +340,7 @@ UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityEx
     doc.set("globalSequences", clipsJson(BakeGlobalSequences(source, nodeTable, space, options, report)));
     doc.set("layers",
             LayersJson(source, const_cast<io::MdxModelAdapter*>(adapter)->GetMaterials(), options, report));
-    doc.set("cameras", json::Value::array());
+    doc.set("cameras", CamerasJson(source, space, report));
     json::Value lines = json::Value::array();
     std::string reportText;
     for (const std::string& line : report.Lines()) {

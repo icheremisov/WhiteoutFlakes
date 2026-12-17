@@ -21,6 +21,7 @@
 #include "renderer/assets/texture_asset_manager.h"
 #include "renderer/bls/bls_frame.h"
 #include "renderer/bls/bls_mat_params.h"
+#include "renderer/camera.h"
 #include "unity_curve_eval.h"
 #include "unity_export_fixtures.h"
 
@@ -29,12 +30,14 @@
 
 #include <whiteout/models/fbx/fbx.h>
 #include <whiteout/models/gltf/json.h>
+#include <whiteout/models/mdx/writer.h>
 #include <whiteout/textures/png/parser.h>
 #include <whiteout/textures/png/writer.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -1863,4 +1866,269 @@ TEST_CASE("gamma error estimate", "[unity]") {
         CHECK(SrgbToLinear(LinearToSrgb(x)) == Approx(x).epsilon(0).margin(1e-6));
     }
     CHECK(SrgbToLinear(0.5f) == Approx(0.214041).epsilon(0).margin(1e-6));
+}
+
+TEST_CASE("camera is exported in unity space", "[unity]") {
+    TempDir temp;
+    mdx::Model model = uf::QuadEffect();
+    mdx::Camera camera;
+    camera.name = "Camera01";
+    camera.position = Vector3f{100, 0, 50};
+    camera.targetPosition = Vector3f{0, 20, 10};
+    camera.fieldOfView = 0.9f;
+    camera.nearClippingPlane = 16.0f;
+    camera.farClippingPlane = 2560.0f;
+    model.cameras.push_back(camera);
+    mdx::Camera second = camera;
+    second.name = "Camera02";
+    second.targetPositionTracks = uf::FixtureTrack<Vector3f>(mdx::InterpolationType::Linear, {0, 100},
+                                                             {Vector3f{0, 0, 0}, Vector3f{1, 1, 1}});
+    model.cameras.push_back(second);
+    Exported e(std::move(model));
+    const UnityExportResult result = Export(e, temp.path);
+    INFO(result.error);
+    REQUIRE(result.ok);
+
+    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value& cameras = doc.arrayOf("cameras");
+    REQUIRE(cameras.size() == 2);
+    const UnitySpace space{UnityExportOptions{}.unitScale};
+    const json::Value& c = cameras.at(0);
+    CHECK(c.stringOf("name") == "Camera01");
+    const Vector3f wantPos = ToUnityPosition(space, Vector3f{100, 0, 50});
+    const Vector3f wantTarget = ToUnityPosition(space, Vector3f{0, 20, 10});
+    const Vector3f pos = ArrayVec3(c.arrayOf("position")), target = ArrayVec3(c.arrayOf("target"));
+    CHECK(pos.x == Approx(wantPos.x).epsilon(0).margin(1e-6));
+    CHECK(pos.y == Approx(wantPos.y).epsilon(0).margin(1e-6));
+    CHECK(pos.z == Approx(wantPos.z).epsilon(0).margin(1e-6));
+    CHECK(target.x == Approx(wantTarget.x).epsilon(0).margin(1e-6));
+    CHECK(target.y == Approx(wantTarget.y).epsilon(0).margin(1e-6));
+    CHECK(target.z == Approx(wantTarget.z).epsilon(0).margin(1e-6));
+    CHECK(c.f32Of("fovDiagonal") == 0.9f);
+    CHECK(c.f32Of("near") == Approx(16.0 / 128.0).epsilon(0).margin(1e-6));
+    CHECK(c.f32Of("far") == Approx(2560.0 / 128.0).epsilon(0).margin(1e-6));
+
+    // An animated track is not exported: the report says so, and only for that camera.
+    const auto& report = result.report;
+    const auto says = [&](const char* name) {
+        return std::any_of(report.begin(), report.end(), [&](const std::string& line) {
+            return line.find(name) != std::string::npos && line.find("animation not exported") != std::string::npos;
+        });
+    };
+    CHECK(says("Camera02"));
+    CHECK_FALSE(says("Camera01"));
+}
+
+// ----------------------------------------------------------------------------
+// The Unity testbed's fixtures. Hidden: it writes real files into
+// $WC3FX_FIXTURE_DIR and skips when that is unset. Per model one folder holding
+//   <name>.mdx, Textures\*.blp  the model and its textures, for the viewer;
+//   <name>.fbx/.wc3fx, textures/*.png, report.txt  the export;
+//   expected.json  the renderer's own numbers for the Unity tests to meet.
+// The viewer opens the folder as it is: the BLPs sit where the MDX names them.
+// The export reads the same texture through a memory provider (as a PNG), as
+// every test here does. Where the file system ignores case `Textures/` and the
+// export's `textures/` are one folder; the file names differ, so nothing clashes.
+// ----------------------------------------------------------------------------
+
+namespace {
+
+json::Value Arr3(const Vector3f& v) {
+    json::Value out = json::Value::array();
+    for (const f32 c : {v.x, v.y, v.z})
+        out.push(json::Value::number(c));
+    return out;
+}
+
+json::Value Arr4(const Quaternion& q) {
+    json::Value out = json::Value::array();
+    for (const f32 c : {q.x, q.y, q.z, q.w})
+        out.push(json::Value::number(c));
+    return out;
+}
+
+Vector3f Normalized(const Vector3f& v) {
+    const f32 n = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+    return {v.x / n, v.y / n, v.z / n};
+}
+
+bool IsBillboard(const json::Value& node) {
+    const json::Value* billboard = node.find("billboard");
+    return billboard != nullptr && billboard->stringOf("mode") != "none";
+}
+
+/// The goldens of one exported model. Times are seconds into the sequence;
+/// global sequences run on the same clock (`globalTimeMs` = time into the sequence).
+json::Value ExpectedJson(const mdx::Model& model, const json::Value& wc3fx, f32 unitScale) {
+    const UnitySpace space{unitScale};
+    const json::Value& nodes = wc3fx.arrayOf("nodes");
+    io::MdxHierarchy hierarchy;
+    hierarchy.Build(model);
+
+    // The world pose of every node of the table, in Unity space, as the renderer evaluates it.
+    struct Pose {
+        Vector3f t;
+        Quaternion r;
+    };
+    const auto poses = [&](i32 timeMs, i32 start, i32 end, const io::MdxBillboardCamera* camera) {
+        std::vector<Matrix44f> bones, all;
+        hierarchy.Evaluate(start + timeMs, start, end, model.globalSequences, bones, all, camera, timeMs);
+        std::vector<Pose> out;
+        for (usize i = 0; i < nodes.size(); ++i) {
+            const i32 index = hierarchy.ObjectIdToNodeIndex(static_cast<i32>(i));
+            REQUIRE(index >= 0);
+            const io::HierarchyNode& h = hierarchy.Nodes()[static_cast<usize>(index)];
+            const Affine world = UnityFromFrame(io::FrameFromSkin(all[static_cast<usize>(index)], h.pivot), unitScale);
+            out.push_back({{static_cast<f32>(world.p[0]), static_cast<f32>(world.p[1]), static_cast<f32>(world.p[2])},
+                           PolarRotation(world.L)});
+        }
+        return out;
+    };
+
+    const io::MdxBillboardCamera cameras[3] = {
+        {{500, -300, 200}, Normalized({-500, 300, -200}), {0, 0, 1}},
+        {{-200, 400, 100}, Normalized({200, -400, -60}), {0, 0, 1}},
+        {{0, -600, 900}, Normalized({0, 600, -900}), {0, 0, 1}},
+    };
+    bool anyBillboard = false;
+    for (usize i = 0; i < nodes.size(); ++i)
+        anyBillboard = anyBillboard || IsBillboard(nodes.at(i));
+
+    json::Value nodeWorld = json::Value::array(), billboard = json::Value::array();
+    for (usize q = 0; q < model.sequences.size(); ++q) {
+        const i32 start = static_cast<i32>(model.sequences[q].intervalStart);
+        const i32 end = static_cast<i32>(model.sequences[q].intervalEnd);
+        for (int k = 0; k <= 8; ++k) {
+            const i32 tau = (end - start) * k / 8;
+            const f64 seconds = tau / 1000.0;
+            const std::vector<Pose> plain = poses(tau, start, end, nullptr);
+            for (usize i = 0; i < nodes.size(); ++i) {
+                json::Value entry = json::Value::object();
+                entry.set("seq", json::Value::number(static_cast<f64>(q)));
+                entry.set("time", json::Value::number(seconds));
+                entry.set("node", json::Value::string(nodes.at(i).stringOf("name")));
+                entry.set("t", Arr3(plain[i].t));
+                entry.set("r", Arr4(plain[i].r));
+                nodeWorld.push(std::move(entry));
+            }
+            if (!anyBillboard)
+                continue;
+            for (const io::MdxBillboardCamera& camera : cameras) {
+                const std::vector<Pose> faced = poses(tau, start, end, &camera);
+                for (usize i = 0; i < nodes.size(); ++i) {
+                    json::Value entry = json::Value::object();
+                    entry.set("camEye", Arr3(ToUnityPosition(space, camera.eye)));
+                    entry.set("camForward", Arr3(ToUnityDirection(camera.forward)));
+                    entry.set("camUp", Arr3(ToUnityDirection(camera.up)));
+                    entry.set("seq", json::Value::number(static_cast<f64>(q)));
+                    entry.set("time", json::Value::number(seconds));
+                    entry.set("node", json::Value::string(nodes.at(i).stringOf("name")));
+                    entry.set("r", Arr4(faced[i].r));
+                    billboard.push(std::move(entry));
+                }
+            }
+        }
+    }
+
+    // The projection's vertical field of view, from the camera the renderer builds from the model's.
+    const f32 fovDiagonal = model.cameras.empty() ? 0.9f : model.cameras[0].fieldOfView;
+    renderer::Camera camera;
+    camera.SetFovDiagonal(fovDiagonal);
+    json::Value fov = json::Value::array();
+    for (const f32 aspect : {0.5f, 1.0f, 4.0f / 3.0f, 16.0f / 9.0f, 2.0f, 21.0f / 9.0f}) {
+        json::Value entry = json::Value::object();
+        entry.set("aspect", json::Value::number(aspect));
+        entry.set("fovDiagonal", json::Value::number(fovDiagonal));
+        entry.set("rad", json::Value::number(camera.VerticalFovAt(aspect)));
+        fov.push(std::move(entry));
+    }
+
+    // Warcraft III's blend in 8-bit gamma, from the renderer's blend factors.
+    using renderer::bls::GxMatAlpha;
+    json::Value gamma = json::Value::array();
+    const Vector3f sources[] = {{0, 0, 0}, {1, 1, 1}, {0.5f, 0.5f, 0.5f}, {1, 0.25f, 0}, {0.2f, 0.6f, 0.9f}};
+    for (const GxMatAlpha mode : {GxMatAlpha::Opaque, GxMatAlpha::Blend, GxMatAlpha::Add, GxMatAlpha::Modulate,
+                                  GxMatAlpha::Modulate2X})
+        for (const f32 background : {0.0f, 0.16f, 0.5f, 1.0f})
+            for (const Vector3f& s : sources)
+                for (const f32 a : {0.0f, 0.25f, 0.5f, 1.0f}) {
+                    json::Value entry = json::Value::object();
+                    entry.set("mode", json::Value::string(GxAlphaName(mode)));
+                    entry.set("background", json::Value::number(background));
+                    entry.set("s", Arr3(s));
+                    entry.set("a", json::Value::number(a));
+                    json::Value expected = json::Value::array();
+                    for (const f32 c : {s.x, s.y, s.z})
+                        expected.push(json::Value::number(std::round(Wc3GammaBlend(mode, c, a, background) * 255.0f)));
+                    entry.set("expected8", std::move(expected));
+                    gamma.push(std::move(entry));
+                }
+
+    json::Value out = json::Value::object();
+    out.set("nodeWorld", std::move(nodeWorld));
+    out.set("billboard", std::move(billboard));
+    out.set("fovVertical", std::move(fov));
+    out.set("gamma", std::move(gamma));
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("unity fixtures are written", "[.fixtures]") {
+    const char* dir = std::getenv("WC3FX_FIXTURE_DIR");
+    if (dir == nullptr || *dir == '\0')
+        SKIP("WC3FX_FIXTURE_DIR is not set");
+
+    struct Fixture {
+        const char* name;
+        mdx::Model model;
+    };
+    std::vector<Fixture> fixtures;
+    fixtures.push_back({"QuadEffect", uf::QuadEffect()});
+    fixtures.push_back({"HierarchyEffect", uf::HierarchyEffect()});
+    fixtures.push_back({"AnimatedEffect", uf::AnimatedEffect()});
+    fixtures.push_back({"LayeredEffect", uf::LayeredEffect()});
+    fixtures.push_back({"CompareEffect", uf::CompareEffect()});
+
+    const textures::Texture gradient = uf::GradientTexture();
+    const std::vector<u8> png = textures::png::Writer().write(gradient);
+    for (Fixture& fixture : fixtures) {
+        INFO(fixture.name);
+        const fs::path folder = fs::path(dir) / fixture.name;
+        fs::create_directories(folder);
+
+        // The model and its BLPs, where the MDX names them, for the viewer.
+        Exported e(fixture.model);
+        for (const mdx::Texture& texture : fixture.model.textures) {
+            if (texture.replaceableId != 0 || texture.fileName.empty())
+                continue;
+            e.provider.files[texture.fileName] = png;
+            std::string relative = texture.fileName;
+            std::replace(relative.begin(), relative.end(), '\\', '/');
+            const fs::path blp = folder / io::FsPathFromUtf8(relative);
+            fs::create_directories(blp.parent_path());
+            const std::vector<u8> bytes = textures::blp::Writer().write(gradient);
+            REQUIRE_FALSE(bytes.empty());
+            std::ofstream(blp, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()),
+                                                       static_cast<std::streamsize>(bytes.size()));
+        }
+        mdx::Writer writer;
+        REQUIRE(writer.write(io::PathToUtf8(folder / (std::string(fixture.name) + ".mdx")), fixture.model));
+
+        ExportSubject subject;
+        subject.source = &e.adapter;
+        subject.provider = &e.provider;
+        subject.outPath = folder;
+        subject.modelName = fixture.name;
+        const UnityExportOptions options;
+        const UnityExportResult result = ExportModelAsUnity(subject, options);
+        INFO(result.error);
+        REQUIRE(result.ok);
+
+        const json::Value wc3fx = ReadJson(folder / (std::string(fixture.name) + ".wc3fx"));
+        const std::string expected = json::Write(ExpectedJson(fixture.model, wc3fx, options.unitScale));
+        std::ofstream out(folder / "expected.json", std::ios::binary);
+        out << expected;
+        REQUIRE(out.good());
+    }
 }

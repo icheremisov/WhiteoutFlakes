@@ -128,31 +128,6 @@ private:
     json::Value out_ = json::Value::array();
 };
 
-const char* GxAlphaName(bls::GxMatAlpha alpha) {
-    switch (alpha) {
-    case bls::GxMatAlpha::Opaque:
-        return "Opaque";
-    case bls::GxMatAlpha::AlphaKey:
-        return "AlphaKey";
-    case bls::GxMatAlpha::Blend:
-        return "Blend";
-    case bls::GxMatAlpha::Add:
-        return "Add";
-    case bls::GxMatAlpha::Modulate:
-        return "Modulate";
-    case bls::GxMatAlpha::Modulate2X:
-        return "Modulate2X";
-    // Corn-fx modes; no MDX layer reaches them.
-    case bls::GxMatAlpha::AddNoAlpha:
-        return "AddNoAlpha";
-    case bls::GxMatAlpha::PremulBlend:
-        return "PremulBlend";
-    case bls::GxMatAlpha::BlendKeepDst:
-        return "BlendKeepDst";
-    }
-    return "Opaque";
-}
-
 /// `UnityEngine.Rendering.BlendMode` of a renderer blend factor.
 const char* BlendModeName(gfx::BlendFactor factor) {
     using F = gfx::BlendFactor;
@@ -216,6 +191,31 @@ std::string GammaLine(bls::GxMatAlpha mode, f32 fitted) {
 }
 
 } // namespace
+
+const char* GxAlphaName(bls::GxMatAlpha alpha) {
+    switch (alpha) {
+    case bls::GxMatAlpha::Opaque:
+        return "Opaque";
+    case bls::GxMatAlpha::AlphaKey:
+        return "AlphaKey";
+    case bls::GxMatAlpha::Blend:
+        return "Blend";
+    case bls::GxMatAlpha::Add:
+        return "Add";
+    case bls::GxMatAlpha::Modulate:
+        return "Modulate";
+    case bls::GxMatAlpha::Modulate2X:
+        return "Modulate2X";
+    // Corn-fx modes; no MDX layer reaches them.
+    case bls::GxMatAlpha::AddNoAlpha:
+        return "AddNoAlpha";
+    case bls::GxMatAlpha::PremulBlend:
+        return "PremulBlend";
+    case bls::GxMatAlpha::BlendKeepDst:
+        return "BlendKeepDst";
+    }
+    return "Opaque";
+}
 
 std::vector<LayerRef> ListLayers(const mdx::Model& model) {
     std::vector<LayerRef> out;
