@@ -16,7 +16,7 @@ namespace Wc3Effects.Editor
     /// same name and the PNGs in <c>textures/</c>: one Renderer per WC3 layer, its materials, the clips.
     /// </summary>
     // Imported after the FBX and the PNGs, which it reads.
-    [ScriptedImporter(4, "wc3fx", 1000)]
+    [ScriptedImporter(5, "wc3fx", 1000)]
     public class Wc3EffectImporter : ScriptedImporter
     {
         // Team colour is baked into the exported PNGs and WC3_REPLACEABLE is never enabled on them, so
@@ -223,7 +223,8 @@ namespace Wc3Effects.Editor
                 if (asset == null)
                     Warn($"emitter {e.name}: VFX template {assetPath} not found; the emitter has no VisualEffect");
                 else
-                    SetUpEffect(go, asset, e, TextureFor(e.texture, textures, $"emitter {e.name}"), background);
+                    SetUpEffect(go, asset, e, TextureFor(e.texture, textures, $"emitter {e.name}"), background,
+                        fx.unitScale);
 
                 var binder = go.AddComponent<Wc3EmitterBinder>();
                 binders.Add((binder, i));
@@ -265,7 +266,7 @@ namespace Wc3Effects.Editor
         }
 
         void SetUpEffect(GameObject go, VisualEffectAsset asset, Wc3EffectJson.Emitter e, Texture2D texture,
-            float background)
+            float background, float unitScale)
         {
             var vfx = go.AddComponent<VisualEffect>();
             vfx.visualEffectAsset = asset;
@@ -286,6 +287,7 @@ namespace Wc3Effects.Editor
             vfx.SetFloat("Wc3TailLength", e.tailLength);
             vfx.SetFloat("Wc3Longitude", e.longitude);
             vfx.SetFloat("Wc3GammaB", background);
+            vfx.SetFloat("Wc3UnitScale", unitScale);
             vfx.SetBool("Wc3HeadOn", e.headOn);
             vfx.SetBool("Wc3TailOn", e.tailOn);
             vfx.SetBool("Wc3XYQuad", e.xyQuad);

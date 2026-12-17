@@ -59,7 +59,7 @@
     - `Wc3Size` (Vector3: полная ширина квада в метрах Unity для ключей 0/mid/1);
     - `Wc3MidTime`;
     - `Wc3HeadLife`, `Wc3HeadDecay`, `Wc3TailLife`, `Wc3TailDecay` (Vector3: start, end, repeat);
-    - `Wc3LifeSpan`, `Wc3TailLength`, `Wc3Longitude`, `Wc3GammaB`;
+    - `Wc3LifeSpan`, `Wc3TailLength`, `Wc3Longitude`, `Wc3GammaB`, `Wc3UnitScale` (порог нулевой скорости рендерера 1e-6 в единицах WC3 — в шейдере `1e-6·unitScale²`);
     - `Wc3HeadOn`, `Wc3TailOn`, `Wc3XYQuad`, `Wc3AgeJitter` (bool).
   - Живые (binder ставит каждый шаг): `Wc3Rate`, `Wc3Speed`, `Wc3Variation`, `Wc3Latitude`, `Wc3Gravity`, `Wc3Width`, `Wc3Length`.
   - Событие `Wc3Squirt` с атрибутом `spawnCount`.

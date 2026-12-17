@@ -17,6 +17,7 @@ namespace Wc3Effects.Tests
 {
     // Pe2PixelEffect's still particles, each a quad over the whole frame, read back from a float target and held
     // to the §6.10 emulation and to WC3's gamma blend, with the tolerances of GammaPixelTests (8-bit gamma steps).
+    // Pe2OrientEffect's moving ones, seen from above, held to the renderer's XY-quad and tail geometry.
     public class ParticlePixelTests
     {
         const string Fx = "Pe2PixelEffect";
@@ -32,12 +33,21 @@ namespace Wc3Effects.Tests
         Camera m_Camera;
         RenderTexture m_Target;
         Texture2D m_Readback;
+        int m_Size;
+
+        void Frame(int size)
+        {
+            Object.Destroy(m_Target);
+            Object.Destroy(m_Readback);
+            m_Size = size;
+            m_Target = new RenderTexture(size, size, 24, GraphicsFormat.R16G16B16A16_SFloat);
+            m_Readback = new Texture2D(size, size, TextureFormat.RGBAFloat, false, true);
+            m_Camera.targetTexture = m_Target;
+        }
 
         [SetUp]
         public void SetUp()
         {
-            m_Target = new RenderTexture(Size, Size, 24, GraphicsFormat.R16G16B16A16_SFloat);
-            m_Readback = new Texture2D(Size, Size, TextureFormat.RGBAFloat, false, true);
             m_Camera = new GameObject("camera").AddComponent<Camera>();
             // 1 m in front of the pivots at WC3 (0, 0, 200), looking along WC3 +x.
             m_Camera.transform.position = new Vector3(0, 200f / 128, -1);
@@ -45,7 +55,7 @@ namespace Wc3Effects.Tests
             m_Camera.clearFlags = CameraClearFlags.SolidColor;
             m_Camera.allowMSAA = false;
             m_Camera.allowHDR = true;
-            m_Camera.targetTexture = m_Target;
+            Frame(Size);
         }
 
         [TearDown]
@@ -86,24 +96,26 @@ namespace Wc3Effects.Tests
             m_Camera.Render();
             var active = RenderTexture.active;
             RenderTexture.active = m_Target;
-            m_Readback.ReadPixels(new Rect(0, 0, Size, Size), 0, 0, false);
+            m_Readback.ReadPixels(new Rect(0, 0, m_Size, m_Size), 0, 0, false);
             RenderTexture.active = active;
             return m_Readback.GetPixels();
         }
 
-        static Color Center(Color[] pixels) => pixels[Size / 2 * Size + Size / 2];
+        Color Center(Color[] pixels) => pixels[m_Size / 2 * m_Size + m_Size / 2];
 
         /// <summary>
         /// Plays Stand with only the <paramref name="keep"/> emitters over <paramref name="background"/> (gamma) and
-        /// renders once their particle is <paramref name="steps"/> steps old.
+        /// renders once their particle is <paramref name="steps"/> steps old; <paramref name="times"/> gets the
+        /// clock then.
         /// </summary>
-        IEnumerator Shoot(string[] keep, float background, int steps, List<Color[]> result)
+        IEnumerator Shoot(string[] keep, float background, int steps, List<Color[]> result, string fx = Fx,
+                          List<float> times = null)
         {
             m_Camera.backgroundColor = new Color(background, background, background, 1);
-            var player = Spawn(Fx);
+            var player = Spawn(fx);
             player.autoStand = false;
             var binders = player.GetComponentsInChildren<Wc3EmitterBinder>();
-            Assert.AreEqual(6, binders.Length, "emitters");
+            Assert.AreEqual(Data(fx).emitters.Length, binders.Length, "emitters");
             var bursts = 0;
             foreach (var b in binders)
             {
@@ -118,8 +130,10 @@ namespace Wc3Effects.Tests
             Assert.AreEqual(Lin(background), empty.r, 1e-3, "the cleared frame is not the background");
 
             var age = 0;
+            var now = 0f;
             for (var k = 0; k < 120 && age < steps; k++)
             {
+                now = (k + 1) * Step;
                 player.Advance(Step);
                 if (bursts > 0)
                     ++age;
@@ -128,12 +142,13 @@ namespace Wc3Effects.Tests
             Assert.AreEqual(keep.Length, bursts, "one particle per emitter");
             Assert.AreEqual(steps, age, "the emitters never squirted");
             result.Add(Capture());
+            times?.Add(now);
             Object.Destroy(player.gameObject);
         }
 
         static IEnumerable<string> Modes() => new[] { "Blend", "Additive", "Modulate", "Mod2X", "AlphaKey" };
 
-        // The export's error bound for an emitter (report.txt, Modulate and Mod2X only), per background.
+        // The export's error bound for an emitter (report.txt, the blended modes as stage 1's layers), per background.
         static Dictionary<double, double> ReportBound(string emitter)
         {
             var bound = new Dictionary<double, double>();
@@ -153,7 +168,7 @@ namespace Wc3Effects.Tests
         {
             var failures = new List<string>();
             var bound = ReportBound(mode);
-            Assert.AreEqual(mode is "Modulate" or "Mod2X", bound.Count > 0, "report lines for " + mode);
+            Assert.AreEqual(mode != "AlphaKey", bound.Count > 0, "report lines for " + mode);
             foreach (var bg in new[] { 0f, (float)B, 0.5f })
             {
                 var shots = new List<Color[]>();
@@ -186,9 +201,7 @@ namespace Wc3Effects.Tests
                     TestContext.Out.WriteLine($"{mode} over {bg:0.00}, channel {c}: {measured:0.00}, emulated {emulated:0.00}, WC3 {wc3:0.00}");
                     if (Math.Abs(measured - emulated) > 1)
                         failures.Add($"over {bg}, channel {c}: {measured:0.00} from the §6.10 reference {emulated:0.00}");
-                    var limit = mode == "Additive" && Mathf.Approximately(bg, (float)B) ? 1
-                        : bound.TryGetValue(Math.Round(bg, 2), out var max) ? max + 1
-                        : Math.Abs(emulated - wc3) + 1;
+                    var limit = mode == "Additive" && Mathf.Approximately(bg, (float)B) ? 1 : bound[Math.Round(bg, 2)] + 1;
                     if (Math.Abs(measured - wc3) > limit)
                         failures.Add($"over {bg}, channel {c}: {measured:0.00} from WC3 {wc3:0.00}, limit {limit:0.00}");
                 }
@@ -256,16 +269,167 @@ namespace Wc3Effects.Tests
         [UnityTest]
         public IEnumerator AlphaKeyWritesDepth()
         {
-            // AlphaKey's kept particle in front of Additive's: the opaque one alone shows.
+            // AlphaKey's kept particle in front of Additive's: the opaque one alone shows. Compared in linear,
+            // unclamped, so an Additive drawn over it cannot hide in a channel already at 1.
             var alone = new List<Color[]>();
             yield return Shoot(new[] { "AlphaKey" }, 0, CellSteps[0], alone);
             var both = new List<Color[]>();
             yield return Shoot(new[] { "AlphaKey", "Additive" }, 0, CellSteps[0], both);
             var behind = new List<Color[]>();
             yield return Shoot(new[] { "Additive" }, 0, CellSteps[0], behind);
-            Assert.Greater(Gamma8(Center(behind[0]).r), 50, "Additive alone should show");
+            Assert.Greater(Center(behind[0]).r, 0.1f, "Additive alone should show");
             for (var c = 0; c < 3; ++c)
-                Assert.AreEqual(Gamma8(Center(alone[0])[c]), Gamma8(Center(both[0])[c]), 1, $"channel {c}");
+                Assert.AreEqual(Center(alone[0])[c], Center(both[0])[c], 1e-3f, $"channel {c}");
+        }
+
+        [UnityTest]
+        public IEnumerator AdditiveOverAlphaKeyBehind()
+        {
+            // Seen from the far side AlphaKey's particle is behind Additive's: WC3 draws the opaque list first,
+            // so Additive adds over it.
+            m_Camera.transform.SetPositionAndRotation(new Vector3(0, 200f / 128, 1), Quaternion.Euler(0, 180, 0));
+            var alone = new List<Color[]>();
+            yield return Shoot(new[] { "AlphaKey" }, 0, CellSteps[0], alone);
+            var both = new List<Color[]>();
+            yield return Shoot(new[] { "AlphaKey", "Additive" }, 0, CellSteps[0], both);
+            var front = new List<Color[]>();
+            yield return Shoot(new[] { "Additive" }, 0, CellSteps[0], front);
+            Assert.Greater(Center(front[0]).r, 0.1f, "Additive alone should show");
+            for (var c = 0; c < 3; ++c)
+                Assert.AreEqual(Center(alone[0])[c] + Center(front[0])[c], Center(both[0])[c], 2e-3f, $"channel {c}");
+            LogAssert.NoUnexpectedReceived();
+        }
+
+        const string OrientFx = "Pe2OrientEffect";
+        // Pe2OrientEffect's sizes in WC3 units, a pixel each from TopDown: the heads' full width, the tail's
+        // half width and its length factor.
+        const float HeadWidth = 32, TailHalf = 4, TailLength = 1.5f;
+        const int OrientSteps = 20;
+
+        [Serializable]
+        class Reference { public SequenceReference[] sequences; }
+
+        [Serializable]
+        class SequenceReference { public string name; public EmitterReference[] emitters; }
+
+        [Serializable]
+        class EmitterReference { public string name; public Sample[] samples; }
+
+        [Serializable]
+        class Sample { public float time; public int count; public float[] centroid; }
+
+        // Straight down on the pivots, WC3 (100, 0, 50); up the frame is Unity +z, a pixel is a WC3 unit.
+        void TopDown()
+        {
+            Frame(128);
+            m_Camera.orthographic = true;
+            m_Camera.orthographicSize = 0.5f;
+            m_Camera.transform.SetPositionAndRotation(new Vector3(0, 5, 100f / 128), Quaternion.Euler(90, 0, 0));
+        }
+
+        // The viewer's particle at `time` and its velocity, from the first life's samples (no gravity: a line).
+        static (Vector3 at, Vector3 velocity) Viewer(string emitter, float time)
+        {
+            var reference = JsonUtility.FromJson<Reference>(File.ReadAllText($"Assets/Wc3Fixtures/{OrientFx}/{OrientFx}.reference.json"));
+            var life = reference.sequences.Single(s => s.name == "Stand").emitters.Single(e => e.name == emitter)
+                .samples.SkipWhile(s => s.count == 0).TakeWhile(s => s.count == 8).ToArray();
+            Assert.GreaterOrEqual(life.Length, 5, emitter + ": too few reference samples");
+            Vector3 V(Sample s) => new(s.centroid[0], s.centroid[1], s.centroid[2]);
+            var first = life.First();
+            var velocity = (V(life.Last()) - V(first)) / (life.Last().time - first.time);
+            return (V(first) + velocity * (time - first.time), velocity);
+        }
+
+        Color[] m_Shot;
+
+        Color PixelAt(Vector3 world)
+        {
+            var p = m_Camera.WorldToScreenPoint(world);
+            return m_Shot[(int)p.y * m_Size + (int)p.x];
+        }
+
+        static double[] Rgb8(Color c) => new[] { Gamma8(c.r), Gamma8(c.g), Gamma8(c.b) };
+
+        static string Text(double[] rgb) => $"{rgb[0]:0} {rgb[1]:0} {rgb[2]:0}";
+
+        static IEnumerable<string> XYQuads() => new[] { "Fast", "Slow" };
+
+        [UnityTest]
+        public IEnumerator XYQuadFollowsVelocity([ValueSource(nameof(XYQuads))] string emitter)
+        {
+            TopDown();
+            var shots = new List<Color[]>();
+            var times = new List<float>();
+            yield return Shoot(new[] { emitter }, 0, OrientSteps, shots, OrientFx, times);
+            m_Shot = shots[0];
+            var (head, velocity) = Viewer(emitter, times[0]);
+            Assert.AreEqual(0, velocity.y, 1e-6, "the fixture's velocity lies in the WC3 XY plane");
+            // The renderer's XY quad: up along the velocity, right = (vy, -vx) in WC3 axes; texture top-left at
+            // -right +up (its vc table).
+            var up = velocity.normalized;
+            var right = new Vector3(up.z, 0, -up.x);
+            var w = HeadWidth / 128;
+            var failures = new List<string>();
+            var quadrants = new[]
+            {
+                (-1, 1, "red", new[] { true, false, false }), (1, 1, "green", new[] { false, true, false }),
+                (-1, -1, "blue", new[] { false, false, true }), (1, -1, "white", new[] { true, true, true }),
+            };
+            foreach (var (r, u, name, lit) in quadrants)
+            {
+                var rgb = Rgb8(PixelAt(head + 0.25f * w * (r * right + u * up)));
+                for (var c = 0; c < 3; ++c)
+                    if (lit[c] ? rgb[c] < 200 : rgb[c] > 30)
+                        failures.Add($"quadrant ({r}, {u}) should be {name}: rgb {Text(rgb)}");
+            }
+            // The corners of a quad facing the camera lie outside the turned one.
+            foreach (var (x, z) in new[] { (-1, -1), (-1, 1), (1, -1), (1, 1) })
+            {
+                var rgb = Rgb8(PixelAt(head + 0.45f * w * new Vector3(x, 0, z)));
+                if (rgb.Max() > 30)
+                    failures.Add($"frame corner ({x}, {z}) is lit: rgb {Text(rgb)}");
+            }
+            Assert.IsEmpty(failures, $"{emitter}, velocity {velocity.ToString("G4")} m/s:\n" + string.Join("\n", failures.Distinct()));
+            LogAssert.NoUnexpectedReceived();
+        }
+
+        [UnityTest]
+        public IEnumerator TailFollowsVelocity()
+        {
+            TopDown();
+            var shots = new List<Color[]>();
+            var times = new List<float>();
+            yield return Shoot(new[] { "Tail" }, 0, OrientSteps, shots, OrientFx, times);
+            m_Shot = shots[0];
+            var (head, velocity) = Viewer("Tail", times[0]);
+            // The renderer's tail: from the head back along -v * tailLength, 2 * size wide.
+            var back = -velocity.normalized;
+            var side = new Vector3(back.z, 0, -back.x);
+            var length = velocity.magnitude * TailLength;
+            var px = 1f / 128;
+            Assert.Greater(length, 40 * px, "the tail should be long enough to measure");
+            var failures = new List<string>();
+            foreach (var f in new[] { 0.15f, 0.5f, 0.85f })
+            {
+                var rgb = Rgb8(PixelAt(head + back * (f * length)));
+                if (rgb.Max() < 100)
+                    failures.Add($"{f:0.00} of the way back is dark: rgb {Text(rgb)}");
+            }
+            var dark = new (string, Vector3)[]
+            {
+                ("ahead of the head", head - back * (4 * px)),
+                ("past the end", head + back * (length + 4 * px)),
+                ("beside, left", head + back * (0.5f * length) - side * ((TailHalf + 4) * px)),
+                ("beside, right", head + back * (0.5f * length) + side * ((TailHalf + 4) * px)),
+            };
+            foreach (var (name, at) in dark)
+            {
+                var rgb = Rgb8(PixelAt(at));
+                if (rgb.Max() > 30)
+                    failures.Add($"{name} is lit: rgb {Text(rgb)}");
+            }
+            Assert.IsEmpty(failures, $"velocity {velocity.ToString("G4")} m/s, length {length:0.0000} m:\n" + string.Join("\n", failures));
+            LogAssert.NoUnexpectedReceived();
         }
     }
 }

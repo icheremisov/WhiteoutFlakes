@@ -2230,6 +2230,7 @@ TEST_CASE("unity fixtures are written", "[.fixtures]") {
     fixtures.push_back({"Pe2GlobalVisibilityEffect", uf::Pe2GlobalVisibilityEffect()});
     fixtures.push_back({"Pe2PixelEffect", uf::Pe2PixelEffect()});
     fixtures.push_back({"Pe2SingleEffect", uf::Pe2SingleEffect()});
+    fixtures.push_back({"Pe2OrientEffect", uf::Pe2OrientEffect()});
 
     const textures::Texture gradient = uf::GradientTexture();
     const textures::Texture cells = uf::CellsTexture();
@@ -2775,7 +2776,7 @@ TEST_CASE("unsorted blend emitters are reported as sorted in Unity", "[unity]") 
     TempDir other;
     const Pe2Export animated = ExportPe2(uf::Pe2AnimatedEffect(), other.path);
     for (const std::string& line : animated.report)
-        CHECK(line.rfind("emitter ", 0) != 0);
+        CHECK((line.rfind("emitter ", 0) != 0 || line.find(": gamma blend") != std::string::npos));
 }
 
 TEST_CASE("capacity tier holds the live particles", "[unity]") {
@@ -3191,24 +3192,23 @@ TEST_CASE("tiers and budget do not depend on the reference flag", "[unity]") {
     }
 }
 
-TEST_CASE("modulate emitters report their gamma error, mod2x asks for hdr", "[unity]") {
+TEST_CASE("emitters report their gamma error as layers do, mod2x asks for hdr", "[unity]") {
+    using A = renderer::bls::GxMatAlpha;
     TempDir temp;
     const Pe2Export x = ExportPe2(uf::Pe2BlendEffect(), temp.path);
-    const std::vector<std::string> modulate = LinesStartingWith(x.report, "emitter Modulate: ");
-    const std::vector<std::string> mod2x = LinesStartingWith(x.report, "emitter Mod2X: ");
-    REQUIRE(modulate.size() == 1);
-    REQUIRE(mod2x.size() == 1);
-    // The layers' wording, from the same estimate.
-    CHECK(modulate[0] == "emitter Modulate: " + GammaReportLine(renderer::bls::GxMatAlpha::Modulate, 0.16f));
-    CHECK(mod2x[0] == "emitter Mod2X: " + GammaReportLine(renderer::bls::GxMatAlpha::Modulate2X, 0.16f));
-    CHECK(modulate[0].find("gamma blend emulated in linear") != std::string::npos);
-    CHECK(modulate[0].find("needs an HDR colour target") == std::string::npos);
-    CHECK(mod2x[0].find("; needs an HDR colour target (values > 1)") != std::string::npos);
-    // Not budget lines, and no other emitter has one.
+    // Stage 1's layer rule: every blended mode, AlphaKey and Opaque not.
+    const std::pair<const char*, A> modes[] = {
+        {"Blend", A::Blend}, {"Additive", A::Add}, {"Modulate", A::Modulate}, {"Mod2X", A::Modulate2X}};
+    for (const auto& [name, mode] : modes) {
+        INFO(name);
+        const std::vector<std::string> lines = LinesStartingWith(x.report, std::string("emitter ") + name + ": gamma");
+        REQUIRE(lines.size() == 1);
+        CHECK(lines[0] == std::string("emitter ") + name + ": " + GammaReportLine(mode, 0.16f));
+        CHECK((lines[0].find("; needs an HDR colour target (values > 1)") != std::string::npos) == (mode == A::Modulate2X));
+    }
     for (const std::string& line : x.report) {
         if (line.rfind("budget ", 0) == 0)
             CHECK(line.find("gamma") == std::string::npos);
-        if (line.rfind("emitter ", 0) == 0 && line.find("gamma") != std::string::npos)
-            CHECK((line.rfind("emitter Modulate: ", 0) == 0 || line.rfind("emitter Mod2X: ", 0) == 0));
+        CHECK(line.rfind("emitter AlphaKey: gamma", 0) != 0);
     }
 }

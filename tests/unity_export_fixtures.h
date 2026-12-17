@@ -810,7 +810,8 @@ inline mdx::Model Pe2PixelEffect() {
 /// QuadEffect with bone `Arm` (1) under the root sliding 60 units along y over
 /// Stand, and under it two squirt PE2 that each fire one particle 67 ms into
 /// Stand, straight up at speed 80 under gravity 50, born on the pivot (0, 0, 40)
-/// and living 1.2 s: `Fly` (2) in world space, `Ride` (3) in model space.
+/// and living 0.9 s, dead before the next loop's burst: `Fly` (2) in world
+/// space, `Ride` (3) in model space.
 inline mdx::Model Pe2SingleEffect() {
     using I = mdx::InterpolationType;
     mdx::Model model = QuadEffect();
@@ -836,8 +837,58 @@ inline mdx::Model Pe2SingleEffect() {
         pe.gravity = 50.0f;
         pe.width = 0.0f;
         pe.length = 0.0f;
+        pe.lifespan = 0.9f;
         model.particleEmitters2.push_back(pe);
         model.pivotPoints.push_back(Vector3f{0, 0, 40});
+    }
+    return model;
+}
+
+/// QuadEffect with the Cells texture whole (1x1 flipbook) and three Blend PE2
+/// under the root, pivots at (100, 0, 50), each node turned 90 degrees about
+/// (1, 1, 0) so that it squirts one particle along the WC3 XY plane 100 ms into
+/// Stand, without gravity: `Fast` (1) and `Slow` (2) XY-quad heads, 32 units
+/// wide, at speed 30 and 0.05 (under the renderer's 1e-6 in squared metres,
+/// over it in squared WC3 units); `Tail` (3) a tail only, 8 units wide, at
+/// speed 30 with tail length 1.5.
+inline mdx::Model Pe2OrientEffect() {
+    using I = mdx::InterpolationType;
+    using F = mdx::Node::NodeFlag;
+    mdx::Model model = QuadEffect();
+    mdx::Texture cells;
+    cells.fileName = kCellsTexture;
+    model.textures.push_back(cells);
+    static const char* const names[3] = {"Fast", "Slow", "Tail"};
+    for (u32 i = 0; i < 3; ++i) {
+        mdx::ParticleEmitter2 pe = FixturePe2(names[i], i + 1, 0);
+        pe.node.flags = i == 2 ? F::None : F::XYQuad;
+        pe.node.rotationTracks =
+            FixtureTrack<Quaternion>(I::Linear, {333, 1333}, {AxisAngle({1, 1, 0}, 90), AxisAngle({1, 1, 0}, 90)});
+        pe.filterMode = 0;
+        pe.headOrTail = i == 2 ? 1 : 0;
+        pe.textureId = 1;
+        pe.rows = 1;
+        pe.columns = 1;
+        pe.squirt = 1;
+        pe.emissionRateTracks = FixtureTrack<f32>(I::None, {333, 433}, {0, 1});
+        pe.speed = i == 1 ? 0.05f : 30.0f;
+        pe.variation = 0.0f;
+        pe.latitude = 0.0f;
+        pe.gravity = 0.0f;
+        pe.width = 0.0f;
+        pe.length = 0.0f;
+        pe.lifespan = 0.9f;
+        pe.tailLength = 1.5f;
+        pe.segmentColor = {Vector3f{1, 1, 1}, Vector3f{1, 1, 1}, Vector3f{1, 1, 1}};
+        pe.segmentAlpha = {255, 255, 255};
+        const f32 half = i == 2 ? 4.0f : 16.0f;
+        pe.segmentScaling = {half, half, half};
+        pe.headInterval = {0, 0, 1};
+        pe.headDecayInterval = {0, 0, 1};
+        pe.tailInterval = {0, 0, 1};
+        pe.tailDecayInterval = {0, 0, 1};
+        model.particleEmitters2.push_back(pe);
+        model.pivotPoints.push_back(Vector3f{100, 0, 50});
     }
     return model;
 }

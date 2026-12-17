@@ -225,9 +225,9 @@ std::vector<UnityEmitter> BuildEmitters(const io::MdxModelAdapter& adapter, cons
         if (const auto found = table.byObjectId.find(pe.node.objectId); found != table.byObjectId.end())
             e.node = table.nodes[found->second].name;
         e.blend = BlendName(desc->material.filterMode);
-        // Blend and Additive draw as stage 1's layers do; the multiplying modes carry their gamma error.
+        // As stage 1's layers: every blended mode carries its gamma error.
         if (const bls::GxMatAlpha alpha = bls::FromParticleDesc(desc->material, bls::GxShaderID::SD).alpha;
-            alpha == bls::GxMatAlpha::Modulate || alpha == bls::GxMatAlpha::Modulate2X)
+            alpha >= bls::GxMatAlpha::Blend && alpha <= bls::GxMatAlpha::Modulate2X)
             report.Add("emitter", e.name, GammaReportLine(alpha, options.gammaBackground));
         e.modelSpace = desc->modelSpace;
         e.squirt = cfg.squirt;

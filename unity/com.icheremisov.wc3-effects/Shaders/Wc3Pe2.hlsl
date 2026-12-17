@@ -28,6 +28,13 @@ float3 Wc3ToUnity(float3 v)
 }
 #endif
 
+// The renderer's 1e-6 bound on squared lengths is in WC3 units; here lengths are in metres.
+/// Hidden
+float Wc3Pe2Epsilon2(float unitScale)
+{
+    return 1e-6 * unitScale * unitScale;
+}
+
 // The span of u (0 up to midTime, 1 after) and its biased fraction.
 /// Hidden
 float Wc3Pe2Span(float mid, float u, out int span)

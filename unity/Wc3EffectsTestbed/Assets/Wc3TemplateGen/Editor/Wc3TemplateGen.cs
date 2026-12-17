@@ -305,6 +305,7 @@ VisualEffectResource:
         b.Exposed("Wc3TailLength", typeof(float), 1f);
         b.Exposed("Wc3Longitude", typeof(float), 0f);
         b.Exposed("Wc3GammaB", typeof(float), 0f);
+        b.Exposed("Wc3UnitScale", typeof(float), 1f / 128);
         b.Exposed("Wc3HeadOn", typeof(bool), true);
         b.Exposed("Wc3TailOn", typeof(bool), false);
         b.Exposed("Wc3XYQuad", typeof(bool), false);
@@ -378,6 +379,7 @@ VisualEffectResource:
         var headBlock = Hlsl(head, Pe2HeadHlsl, "Wc3Pe2Head");
         b.Link("Wc3HeadOn", typeof(bool), null, In(headBlock, "_on"));
         b.Link("Wc3XYQuad", typeof(bool), null, In(headBlock, "_xyQuad"));
+        b.Link("Wc3UnitScale", typeof(float), null, In(headBlock, "_unitScale"));
         b.Link("Wc3HeadLife", typeof(Vector3), null, In(headBlock, "_life"));
         b.Link("Wc3HeadDecay", typeof(Vector3), null, In(headBlock, "_decay"));
         b.Link("Wc3MidTime", typeof(float), null, In(headBlock, "_midTime"));
@@ -389,6 +391,7 @@ VisualEffectResource:
         var tailBlock = Hlsl(tail, Pe2TailHlsl, "Wc3Pe2Tail");
         b.Link("Wc3TailOn", typeof(bool), null, In(tailBlock, "_on"));
         b.Link("Wc3TailLength", typeof(float), null, In(tailBlock, "_tailLength"));
+        b.Link("Wc3UnitScale", typeof(float), null, In(tailBlock, "_unitScale"));
         b.Link("Wc3TailLife", typeof(Vector3), null, In(tailBlock, "_life"));
         b.Link("Wc3TailDecay", typeof(Vector3), null, In(tailBlock, "_decay"));
         b.Link("Wc3MidTime", typeof(float), null, In(tailBlock, "_midTime"));
@@ -419,6 +422,8 @@ VisualEffectResource:
         material.SetFloat("_ZWriteControl", 0f);
         material.SetFloat("_CastShadows", 0f);
         material.SetFloat("_Wc3Mode", mode);
+        // URP's inspector would set this from _Surface; unset, every output stays in the shader's Geometry queue.
+        material.renderQueue = (int)(mode == 2 ? UnityEngine.Rendering.RenderQueue.Geometry : UnityEngine.Rendering.RenderQueue.Transparent);
         ((VFXMaterialSerializedSettings)output.GetSettingValue("materialSettings")).SyncFromMaterial(material);
         UnityEngine.Object.DestroyImmediate(material);
         output.Invalidate(VFXModel.InvalidationCause.kSettingChanged);

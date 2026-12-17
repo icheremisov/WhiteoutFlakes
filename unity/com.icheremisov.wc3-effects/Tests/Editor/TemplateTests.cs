@@ -27,7 +27,7 @@ namespace Wc3Effects.Tests
             ("Wc3Size", typeof(Vector3)), ("Wc3HeadLife", typeof(Vector3)), ("Wc3HeadDecay", typeof(Vector3)),
             ("Wc3TailLife", typeof(Vector3)), ("Wc3TailDecay", typeof(Vector3)),
             ("Wc3MidTime", typeof(float)), ("Wc3LifeSpan", typeof(float)), ("Wc3TailLength", typeof(float)),
-            ("Wc3Longitude", typeof(float)), ("Wc3GammaB", typeof(float)),
+            ("Wc3Longitude", typeof(float)), ("Wc3GammaB", typeof(float)), ("Wc3UnitScale", typeof(float)),
             ("Wc3HeadOn", typeof(bool)), ("Wc3TailOn", typeof(bool)), ("Wc3XYQuad", typeof(bool)),
             ("Wc3AgeJitter", typeof(bool)),
             ("Wc3Rate", typeof(float)), ("Wc3Speed", typeof(float)), ("Wc3Variation", typeof(float)),

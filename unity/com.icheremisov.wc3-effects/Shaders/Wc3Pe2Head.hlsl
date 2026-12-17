@@ -12,14 +12,15 @@
 // Head output, after Orient Face Camera Plane. An XY quad lies in the WC3 XY plane (Unity XZ),
 // up along the velocity there, right = (vy, -vx) in WC3 axes; with no such velocity it keeps
 // facing the camera, as the renderer falls back to the camera basis.
-void Wc3Pe2Head(inout VFXAttributes attributes, bool on, bool xyQuad, float3 life, float3 decay, float midTime)
+void Wc3Pe2Head(inout VFXAttributes attributes, bool on, bool xyQuad, float unitScale, float3 life, float3 decay,
+                float midTime)
 {
     if (!on)
         attributes.alive = false;
     float u = attributes.lifetime > 0.0 ? attributes.age / attributes.lifetime : 0.0;
     attributes.texIndex = Wc3Pe2Cell(u, life, decay, midTime);
     float2 v = attributes.velocity.xz;
-    if (xyQuad && dot(v, v) > 1e-6)
+    if (xyQuad && dot(v, v) > Wc3Pe2Epsilon2(unitScale))
     {
         float2 n = normalize(v);
         attributes.axisX = float3(n.y, 0.0, -n.x);
