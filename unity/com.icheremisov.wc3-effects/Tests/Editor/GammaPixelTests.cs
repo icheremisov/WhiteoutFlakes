@@ -85,32 +85,30 @@ namespace Wc3Effects.Tests
             return t;
         }
 
-        /// <summary>A material of <paramref name="mode"/> with the blend state of spec §6.10.</summary>
+        /// <summary>Warcraft III's own blend state of <paramref name="mode"/>, as the <c>.wc3fx</c> carries it.</summary>
+        internal static (BlendMode src, BlendMode dst) Wc3Blend(Wc3GxAlpha mode) => mode switch
+        {
+            Wc3GxAlpha.Blend => (BlendMode.SrcAlpha, BlendMode.OneMinusSrcAlpha),
+            Wc3GxAlpha.Add => (BlendMode.SrcAlpha, BlendMode.One),
+            Wc3GxAlpha.Modulate => (BlendMode.DstColor, BlendMode.Zero),
+            Wc3GxAlpha.Modulate2X => (BlendMode.DstColor, BlendMode.SrcColor),
+            _ => (BlendMode.One, BlendMode.Zero),
+        };
+
+        /// <summary>A material of <paramref name="mode"/>, set up as the importer sets it up.</summary>
         Material Layer(Wc3GxAlpha mode, Texture texture, float alphaRef = 0)
         {
             Assert.IsNotNull(shader, Wc3LayerKeys.ShaderName + " shader is missing");
-            var (src, dst) = mode switch
-            {
-                Wc3GxAlpha.Blend => (BlendMode.SrcAlpha, BlendMode.OneMinusSrcAlpha),
-                Wc3GxAlpha.Add => (BlendMode.One, BlendMode.One),
-                Wc3GxAlpha.Modulate or Wc3GxAlpha.Modulate2X => (BlendMode.DstColor, BlendMode.Zero),
-                _ => (BlendMode.One, BlendMode.Zero),
-            };
             var m = new Material(shader);
+            var (src, dst) = Wc3Blend(mode);
+            Wc3LayerKeys.ApplyMode(m, mode, src, dst);
             m.SetTexture(Wc3LayerKeys.MainTex, texture);
-            m.SetFloat(Wc3LayerKeys.GxAlpha, (float)mode);
-            m.SetFloat(Wc3LayerKeys.SrcBlend, (float)src);
-            m.SetFloat(Wc3LayerKeys.DstBlend, (float)dst);
             m.SetFloat(Wc3LayerKeys.ZWrite, 0);
             m.SetFloat(Wc3LayerKeys.ZTest, (float)CompareFunction.Always);
             m.SetFloat(Wc3LayerKeys.Cull, (float)CullMode.Off);
             m.SetFloat(Wc3LayerKeys.Unshaded, 1);
             m.SetFloat(Wc3LayerKeys.B, (float)B);
             m.SetFloat(Wc3LayerKeys.AlphaRef, alphaRef);
-            if (mode == Wc3GxAlpha.Add)
-                m.EnableKeyword(Wc3LayerKeys.AdditiveEmu);
-            if (mode == Wc3GxAlpha.Modulate2X)
-                m.EnableKeyword(Wc3LayerKeys.Mod2X);
             return m;
         }
 

@@ -1,4 +1,5 @@
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace Wc3Effects
 {
@@ -46,11 +47,41 @@ namespace Wc3Effects
         public const string AdditiveEmu = "WC3_ADDITIVE_EMU";
         public const string Mod2X = "WC3_MOD2X";
         public const string TexArray = "WC3_TEXARRAY";
+        /// <summary>
+        /// Tints the texture by <see cref="TeamColor"/>: only for a neutral replaceable (white swatch, grey glow),
+        /// never for the exporter's PNGs, which have the player colour baked in.
+        /// </summary>
         public const string Replaceable = "WC3_REPLACEABLE";
 
         /// <summary>The exporter's default for <see cref="B"/>.</summary>
         public const float DefaultBackground = 0.16f;
         /// <summary>The alpha-key cutoff.</summary>
         public const float AlphaKeyRef = 192f / 255f;
+
+        /// <summary>
+        /// Sets <paramref name="m"/> up for <paramref name="mode"/> from the layer's own WC3 blend state
+        /// (the <c>.wc3fx</c> srcBlend/dstBlend), with the linear stand-ins of spec §6.10: Add writes
+        /// lin(B + s·a) − lin(B) under One One, Mod2X writes lin(2s) under DstColor Zero.
+        /// </summary>
+        public static void ApplyMode(Material m, Wc3GxAlpha mode, BlendMode src, BlendMode dst)
+        {
+            if (mode == Wc3GxAlpha.Add)
+                (src, dst) = (BlendMode.One, BlendMode.One);
+            else if (mode == Wc3GxAlpha.Modulate2X)
+                (src, dst) = (BlendMode.DstColor, BlendMode.Zero);
+            m.SetFloat(GxAlpha, (float)mode);
+            m.SetFloat(SrcBlend, (float)src);
+            m.SetFloat(DstBlend, (float)dst);
+            SetKeyword(m, AdditiveEmu, mode == Wc3GxAlpha.Add);
+            SetKeyword(m, Mod2X, mode == Wc3GxAlpha.Modulate2X);
+        }
+
+        static void SetKeyword(Material m, string keyword, bool on)
+        {
+            if (on)
+                m.EnableKeyword(keyword);
+            else
+                m.DisableKeyword(keyword);
+        }
     }
 }

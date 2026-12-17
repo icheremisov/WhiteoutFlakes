@@ -95,7 +95,9 @@ Shader "Wc3/Layer"
                 bool flip = _UvFlipV > 0.5;
                 float2 w = flip ? float2(uv.x, 1 - uv.y) : uv;
                 float3 p = float3((w + _UvT.xy - 0.5) * _UvS.xy, 0);
-                p += 2 * cross(_UvR.xyz, cross(_UvR.xyz, p) + _UvR.w * p);
+                // Curves blend x..w per component, so between keys |q| < 1, which would also scale.
+                float4 q = _UvR * rsqrt(max(dot(_UvR, _UvR), 1e-12));
+                p += 2 * cross(q.xyz, cross(q.xyz, p) + q.w * p);
                 w = p.xy + 0.5;
                 return flip ? float2(w.x, 1 - w.y) : w;
             }
@@ -132,6 +134,7 @@ Shader "Wc3/Layer"
             #endif
                 tex.rgb = Wc3ToGamma(tex.rgb);
             #if defined(WC3_REPLACEABLE)
+                // Only for a neutral texture (white swatch, grey glow); exported PNGs carry the colour baked in.
                 tex.rgb *= Wc3ToGamma(_TeamColor.rgb);
             #endif
                 clip(_GeosetAlpha * _LayerAlpha - 0.004);
