@@ -1,5 +1,7 @@
 #include "unity_export.h"
+#include "unity_nodes.h"
 #include "unity_report.h"
+#include "unity_space.h"
 
 #include "../interchange_export.h"
 #include "../texture_io.h"
@@ -66,6 +68,68 @@ void ReportUnexportedNodes(const mdx::Model& model, UnityReport& report) {
         report.Add("node", "event " + event.node.name, "not exported in stage 1");
 }
 
+/// `mode` of a node's billboard: a locked axis names itself, else a plain billboard is "full".
+const char* BillboardMode(u32 flags) {
+    using Flag = mdx::Node::NodeFlag;
+    const auto has = [flags](Flag flag) { return (flags & static_cast<u32>(flag)) != 0; };
+    if (has(Flag::BillboardedLockX))
+        return "lockX";
+    if (has(Flag::BillboardedLockY))
+        return "lockY";
+    if (has(Flag::BillboardedLockZ))
+        return "lockZ";
+    return has(Flag::Billboarded) ? "full" : "none";
+}
+
+json::Value Vec(const Vector3f& v) {
+    json::Value out = json::Value::array();
+    for (const f32 c : {v.x, v.y, v.z})
+        out.push(json::Value::number(c));
+    return out;
+}
+
+json::Value NodesJson(const UnityNodeTable& table) {
+    using Flag = mdx::Node::NodeFlag;
+    json::Value nodes = json::Value::array();
+    for (const UnityNode& node : table.nodes) {
+        const auto has = [&node](Flag flag) { return (node.flags & static_cast<u32>(flag)) != 0; };
+        json::Value entry = json::Value::object();
+        entry.set("name", json::Value::string(node.name));
+        entry.set("parent", json::Value::number(node.parent));
+        entry.set("kind", json::Value::string(node.kind));
+        json::Value billboard = json::Value::object();
+        billboard.set("mode", json::Value::string(BillboardMode(node.flags)));
+        billboard.set("cameraAnchored", json::Value::boolean(has(Flag::CameraAnchored)));
+        entry.set("billboard", std::move(billboard));
+        json::Value inherit = json::Value::object();
+        inherit.set("t", json::Value::boolean(has(Flag::DontInheritTranslation)));
+        inherit.set("r", json::Value::boolean(has(Flag::DontInheritRotation)));
+        inherit.set("s", json::Value::boolean(has(Flag::DontInheritScaling)));
+        entry.set("dontInherit", std::move(inherit));
+        json::Value bind = json::Value::object();
+        bind.set("t", Vec(node.bindT));
+        json::Value r = json::Value::array();
+        for (const f32 c : {node.bindR.x, node.bindR.y, node.bindR.z, node.bindR.w})
+            r.push(json::Value::number(c));
+        bind.set("r", std::move(r));
+        bind.set("s", Vec(node.bindS));
+        entry.set("bind", std::move(bind));
+        nodes.push(std::move(entry));
+    }
+    return nodes;
+}
+
+json::Value GeosetsJson(const UnityNodeTable& table) {
+    json::Value geosets = json::Value::array();
+    for (usize g = 0; g < table.geosetMeshNames.size(); ++g) {
+        json::Value entry = json::Value::object();
+        entry.set("mesh", json::Value::string(table.geosetMeshNames[g]));
+        entry.set("skinned", json::Value::boolean(table.geosetSkinned[g]));
+        geosets.push(std::move(entry));
+    }
+    return geosets;
+}
+
 } // namespace
 
 UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityExportOptions& options) {
@@ -103,6 +167,9 @@ UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityEx
         result.error = conversion.error.empty() ? "the model could not be staged" : conversion.error;
         return result;
     }
+
+    const UnityNodeTable nodeTable =
+        BuildNodeTable(adapter->SourceModel(), *staged.document, UnitySpace{options.unitScale}, report);
 
     wem::FbxWriteOptions write;
     write.axes = wem::AxisPreset::YUp;
@@ -165,7 +232,9 @@ UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityEx
     // The FBX writer states V upward (`1 - v`, WhiteoutLib fbx_export.cpp:613).
     doc.set("uvFlipV", json::Value::boolean(true));
     doc.set("textures", std::move(textures));
-    for (const char* key : {"nodes", "geosets", "layers", "sequences", "globalSequences", "cameras"})
+    doc.set("nodes", NodesJson(nodeTable));
+    doc.set("geosets", GeosetsJson(nodeTable));
+    for (const char* key : {"layers", "sequences", "globalSequences", "cameras"})
         doc.set(key, json::Value::array());
     json::Value lines = json::Value::array();
     std::string reportText;

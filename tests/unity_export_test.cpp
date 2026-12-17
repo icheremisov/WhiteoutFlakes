@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "export/unity/unity_export.h"
+#include "export/unity/unity_nodes.h"
 #include "export/unity/unity_space.h"
 #include "io/mdx_animation.h"
 #include "unity_export_fixtures.h"
@@ -117,6 +118,48 @@ std::vector<f64> FbxV(const fbx::File& file) {
 
 bool Has(const std::vector<f64>& values, f64 wanted) {
     return std::any_of(values.begin(), values.end(), [&](f64 x) { return std::abs(x - wanted) < 1e-6; });
+}
+
+
+/// The Models of an FBX: name (before the `\0\1Model` suffix) and class ("Mesh", "LimbNode", ...).
+std::vector<std::pair<std::string, std::string>> FbxModels(const fbx::File& file) {
+    std::vector<std::pair<std::string, std::string>> models;
+    const fbx::Node* objects = file.find("Objects");
+    REQUIRE(objects != nullptr);
+    for (const fbx::Node& node : objects->children) {
+        if (node.name != "Model")
+            continue;
+        const std::string& full = node.properties.at(1).text;
+        models.emplace_back(full.substr(0, full.find('\0')), node.properties.at(2).text);
+    }
+    return models;
+}
+
+usize CountNamed(const std::vector<std::pair<std::string, std::string>>& models, const std::string& name) {
+    return static_cast<usize>(std::count_if(models.begin(), models.end(), [&](const auto& m) { return m.first == name; }));
+}
+
+Quaternion Mul(const Quaternion& a, const Quaternion& b) {
+    return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+            a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+}
+
+const json::Value& Obj(const json::Value& value, const char* key) {
+    const json::Value* found = value.find(key);
+    REQUIRE(found != nullptr);
+    return *found;
+}
+
+Vector3f ArrayVec3(const json::Value& v) {
+    return {static_cast<f32>(v.at(0).asNumber()), static_cast<f32>(v.at(1).asNumber()),
+            static_cast<f32>(v.at(2).asNumber())};
+}
+
+const json::Value* NodeNamed(const json::Value& nodes, const std::string& name) {
+    for (usize i = 0; i < nodes.size(); ++i)
+        if (nodes.at(i).stringOf("name") == name)
+            return &nodes.at(i);
+    return nullptr;
 }
 
 } // namespace
@@ -448,4 +491,146 @@ TEST_CASE("decompose an all-zero linear part", "[unity]") {
     CHECK(trs.s.x == 0.0f);
     CHECK(trs.s.y == 0.0f);
     CHECK(trs.s.z == 0.0f);
+}
+
+// ---- nodes -----------------------------------------------------------------
+
+namespace {
+
+Exported ExportedModel(mdx::Model model, const fs::path& folder) {
+    Exported e(std::move(model));
+    const UnityExportResult result = Export(e, folder);
+    INFO(result.error);
+    REQUIRE(result.ok);
+    return e;
+}
+
+} // namespace
+
+TEST_CASE("bind pose matches the hierarchy", "[unity]") {
+    TempDir temp;
+    Exported e = ExportedModel(uf::HierarchyEffect(), temp.path);
+    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value& nodes = doc.arrayOf("nodes");
+    REQUIRE(nodes.size() == 7);
+
+    io::MdxHierarchy hierarchy;
+    const mdx::Model& source = e.adapter.SourceModel();
+    hierarchy.Build(source);
+    std::vector<Matrix44f> bones, all;
+    hierarchy.Evaluate(0, 0, 0, {}, bones, all, nullptr, -1, true);
+
+    const UnitySpace space{UnityExportOptions{}.unitScale};
+    std::vector<Vector3f> worldPos(nodes.size());
+    std::vector<Quaternion> worldRot(nodes.size());
+    std::vector<Vector3f> worldScale(nodes.size());
+    for (usize i = 0; i < nodes.size(); ++i) {
+        const json::Value& bind = Obj(nodes.at(i), "bind");
+        const Vector3f t = ArrayVec3(bind.arrayOf("t"));
+        const json::Value& rj = bind.arrayOf("r");
+        const Quaternion r{static_cast<f32>(rj.at(0).asNumber()), static_cast<f32>(rj.at(1).asNumber()),
+                           static_cast<f32>(rj.at(2).asNumber()), static_cast<f32>(rj.at(3).asNumber())};
+        const Vector3f s = ArrayVec3(bind.arrayOf("s"));
+        const i32 parent = static_cast<i32>(nodes.at(i).numberOf("parent"));
+        if (parent < 0) {
+            worldPos[i] = t;
+            worldRot[i] = r;
+            worldScale[i] = s;
+        } else {
+            REQUIRE(static_cast<usize>(parent) < i);
+            const Vector3f scaled{t.x * worldScale[parent].x, t.y * worldScale[parent].y, t.z * worldScale[parent].z};
+            const Vector3f rotated = Rotate(worldRot[parent], scaled);
+            worldPos[i] = {worldPos[parent].x + rotated.x, worldPos[parent].y + rotated.y,
+                           worldPos[parent].z + rotated.z};
+            worldRot[i] = Mul(worldRot[parent], r);
+            worldScale[i] = {worldScale[parent].x * s.x, worldScale[parent].y * s.y, worldScale[parent].z * s.z};
+        }
+    }
+
+    // Table order is objectId order: Base, Arm, Hand, Aim, Origin Ref, Glow, Spin.
+    const char* order[] = {"Base", "Arm", "Hand", "Aim", "Origin Ref", "Glow", "Spin"};
+    const char* kinds[] = {"bone", "bone", "bone", "helper", "attachment", "bone", "bone"};
+    for (u32 id = 0; id < 7; ++id) {
+        CHECK(nodes.at(id).stringOf("name") == order[id]);
+        CHECK(nodes.at(id).stringOf("kind") == kinds[id]);
+        const i32 index = hierarchy.ObjectIdToNodeIndex(static_cast<i32>(id));
+        REQUIRE(index >= 0);
+        const Vector3f p = hierarchy.Nodes()[index].pivot;
+        const Matrix44f& m = all[index];
+        const Vector3f world{p.x * m.data[0][0] + p.y * m.data[1][0] + p.z * m.data[2][0] + m.data[3][0],
+                             p.x * m.data[0][1] + p.y * m.data[1][1] + p.z * m.data[2][1] + m.data[3][1],
+                             p.x * m.data[0][2] + p.y * m.data[1][2] + p.z * m.data[2][2] + m.data[3][2]};
+        const Vector3f want = ToUnityPosition(space, world);
+        CHECK(worldPos[id].x == Approx(want.x).epsilon(0).margin(1e-5));
+        CHECK(worldPos[id].y == Approx(want.y).epsilon(0).margin(1e-5));
+        CHECK(worldPos[id].z == Approx(want.z).epsilon(0).margin(1e-5));
+    }
+    CHECK(nodes.at(0).numberOf("parent") == -1);
+    CHECK(nodes.at(2).numberOf("parent") == 1);
+    CHECK(nodes.at(4).numberOf("parent") == 2);
+    CHECK(nodes.at(6).numberOf("parent") == 5);
+}
+
+TEST_CASE("duplicate and slash node names stay addressable", "[unity]") {
+    TempDir temp;
+    mdx::Model model = uf::HierarchyEffect();
+    model.bones[0].node.name = "Bone";
+    model.bones[1].node.name = "Bone";
+    model.bones[2].node.name = "A/B";
+    model.helpers[0].node.name = "Bone#2"; // already what the second `Bone` becomes
+    model.attachments[0].node.name = "quad_effect"; // the model's own root
+    model.bones[3].node.name = "geoset_0";          // the mesh
+    ExportedModel(std::move(model), temp.path);
+    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value& nodes = doc.arrayOf("nodes");
+    const auto models = FbxModels(ReadFbx(temp.path / "quad.fbx"));
+
+    std::vector<std::string> names;
+    for (usize i = 0; i < nodes.size(); ++i)
+        names.push_back(nodes.at(i).stringOf("name"));
+    std::vector<std::string> sorted = names;
+    std::sort(sorted.begin(), sorted.end());
+    CHECK(std::adjacent_find(sorted.begin(), sorted.end()) == sorted.end());
+    CHECK(names[0] == "Bone");
+    CHECK(names[1] == "Bone#2");
+    CHECK(names[2] == "A_B");
+    for (const std::string& name : names) {
+        CHECK(name.find('/') == std::string::npos);
+        INFO(name);
+        CHECK(CountNamed(models, name) == 1);
+    }
+    const json::Value& geosets = doc.arrayOf("geosets");
+    REQUIRE(geosets.size() == 1);
+    CHECK(CountNamed(models, geosets.at(0).stringOf("mesh")) == 1);
+    CHECK(CountNamed(models, "quad_effect") == 1); // the root alone
+}
+
+TEST_CASE("geoset mesh names exist in the fbx", "[unity]") {
+    TempDir temp;
+    ExportedModel(uf::HierarchyEffect(), temp.path);
+    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value& geosets = doc.arrayOf("geosets");
+    REQUIRE(geosets.size() == 1);
+    const auto models = FbxModels(ReadFbx(temp.path / "quad.fbx"));
+    for (usize g = 0; g < geosets.size(); ++g) {
+        const std::string mesh = geosets.at(g).stringOf("mesh");
+        CHECK(std::any_of(models.begin(), models.end(),
+                          [&](const auto& m) { return m.first == mesh && m.second == "Mesh"; }));
+    }
+}
+
+TEST_CASE("billboard flags are carried", "[unity]") {
+    TempDir temp;
+    ExportedModel(uf::HierarchyEffect(), temp.path);
+    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value& nodes = doc.arrayOf("nodes");
+    const json::Value* glow = NodeNamed(nodes, "Glow");
+    const json::Value* spin = NodeNamed(nodes, "Spin");
+    const json::Value* arm = NodeNamed(nodes, "Arm");
+    REQUIRE((glow && spin && arm));
+    CHECK(Obj(*glow, "billboard").stringOf("mode") == "full");
+    CHECK(Obj(*spin, "billboard").stringOf("mode") == "lockZ");
+    CHECK(Obj(*arm, "billboard").stringOf("mode") == "none");
+    CHECK_FALSE(Obj(*glow, "billboard").boolOf("cameraAnchored"));
+    CHECK_FALSE(Obj(*arm, "dontInherit").boolOf("t"));
 }

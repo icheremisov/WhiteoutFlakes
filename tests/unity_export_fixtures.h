@@ -144,4 +144,45 @@ inline mdx::Model QuadEffectWithEmitters() {
     return model;
 }
 
+/// QuadEffect with a three-bone chain at different pivots (Base -> Arm -> Hand),
+/// a helper under Base, the attachment `Origin Ref` under Hand, a billboarded
+/// bone `Glow` under Hand and a Z-locked billboard `Spin` under Glow. ObjectIds
+/// 0..6 in that order; the chunks are listed by kind, not by id.
+inline mdx::Model HierarchyEffect() {
+    mdx::Model model = QuadEffect();
+    model.bones[0].node.name = "Base";
+    const auto bone = [&](const char* name, u32 id, u32 parent, mdx::Node::NodeFlag flags) {
+        mdx::Bone b;
+        b.node.name = name;
+        b.node.objectId = id;
+        b.node.parentId = parent;
+        b.node.flags = flags;
+        b.node.type = mdx::Node::NodeType::Bone;
+        b.geosetId = mdx::Bone::MULTIPLE_GEOSETS;
+        model.bones.push_back(b);
+    };
+    bone("Arm", 1, 0, mdx::Node::NodeFlag::None);
+    bone("Hand", 2, 1, mdx::Node::NodeFlag::None);
+    bone("Glow", 5, 2, mdx::Node::NodeFlag::Billboarded);
+    bone("Spin", 6, 5, mdx::Node::NodeFlag::BillboardedLockZ);
+
+    mdx::Helper helper;
+    helper.node.name = "Aim";
+    helper.node.objectId = 3;
+    helper.node.parentId = 0;
+    helper.node.type = mdx::Node::NodeType::Helper;
+    model.helpers.push_back(helper);
+
+    mdx::Attachment attachment;
+    attachment.node.name = "Origin Ref";
+    attachment.node.objectId = 4;
+    attachment.node.parentId = 2;
+    attachment.node.type = mdx::Node::NodeType::Attachment;
+    model.attachments.push_back(attachment);
+
+    model.pivotPoints = {Vector3f{10, 0, 5},  Vector3f{14, 20, -3}, Vector3f{12, 26, 30}, Vector3f{1, 2, 3},
+                         Vector3f{5, -5, 40}, Vector3f{0, 0, 41},   Vector3f{2, 3, 4}};
+    return model;
+}
+
 } // namespace unity_fixtures
