@@ -104,6 +104,8 @@ struct ModelCapabilities {
     /// The DCC formats, on the same terms (FBX_OBJ_DESIGN §2).
     bool exportObj = false;
     bool exportFbx = false;
+    /// The Unity package: a classic MDX in focus, whose export is WEM's.
+    bool exportUnity = false;
     /// File ▸ Export ▸ 3D Print: any model WEM reads (PRINT_EXPORT_DESIGN.md).
     bool exportPrint = false;
     /// EDIT_MODE_DESIGN.md §1.1: the document can be opened as an editable
@@ -257,6 +259,8 @@ public:
     ExportOutcome ExportGltf(const std::filesystem::path& outPath, const GltfExportOptions& options);
     ExportOutcome ExportObj(const std::filesystem::path& outPath, const ObjExportOptions& options);
     ExportOutcome ExportFbx(const std::filesystem::path& outPath, const FbxExportOptions& options);
+    /// The Unity package of the classic MDX on screen, written into @p folder.
+    ExportOutcome ExportUnity(const std::filesystem::path& folder, const UnityExportOptions& options);
     /// The model on screen as one closed solid for a 3D printer: the `.3mf`
     /// or `.stl` @p outPath names, and the files `options.files` ticks beside it.
     ExportOutcome ExportPrint(const std::filesystem::path& outPath, const PrintExportOptions& options);
@@ -273,6 +277,7 @@ public:
     ExportRun PrepareGltf(const std::filesystem::path& outPath, const GltfExportOptions& options);
     ExportRun PrepareObj(const std::filesystem::path& outPath, const ObjExportOptions& options);
     ExportRun PrepareFbx(const std::filesystem::path& outPath, const FbxExportOptions& options);
+    ExportRun PrepareUnity(const std::filesystem::path& folder, const UnityExportOptions& options);
     ExportRun PreparePrint(const std::filesystem::path& outPath, const PrintExportOptions& options);
     /// The 3D Print dialog's Parts and Check tabs: the print with nothing
     /// written, Gather and Pose alone for @p partsOnly, its report into @p out

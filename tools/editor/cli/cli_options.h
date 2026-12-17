@@ -262,6 +262,10 @@ struct ConvertOptions {
     std::filesystem::path fbxPath;
     FbxExportOptions fbx;
 
+    /// The folder `--export-unity` writes the package into.
+    std::filesystem::path unityPath;
+    UnityExportOptions unity;
+
     /// The `.3mf` or `.stl` of `--export-3mf` / `--export-stl`; `--print-also`
     /// names the files written beside it (PRINT_EXPORT_DESIGN.md §17).
     std::filesystem::path printPath;
@@ -445,6 +449,7 @@ enum class RunMode : u8 {
     ExportGltf,
     ExportObj,
     ExportFbx,
+    ExportUnity,
     ExportPrint,
     SaveM3,
     SaveMdx,

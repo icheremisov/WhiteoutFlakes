@@ -938,6 +938,15 @@ void ExportDialogs::ExportObj() {
 
 // The model with its skeleton, skin and clips, for 3ds Max, Maya, Blender and
 // the engines. See fbx_export.h and FBX_OBJ_DESIGN.md.
+void ExportDialogs::ExportUnity() {
+    NFD::UniquePathU8 folder;
+    if (NFD::PickFolder(folder) != NFD_OKAY)
+        return;
+    ctx_.app.Edit().PrepareExport();
+    PrepareClipChoices(unity_.Values().animations, ClipNaming::Own);
+    unity_.Open(io::FsPathFromUtf8(folder.get()));
+}
+
 void ExportDialogs::ExportFbx() {
     const nfdu8filteritem_t filter[] = {{"Autodesk FBX", "fbx"}};
     std::filesystem::path target = PickSaveTarget(filter);
@@ -1848,6 +1857,32 @@ void ExportDialogs::Build() {
             options.clothDetail = ClothDetailOf(o.cloths, o.clothDetail);
             options.clips = ClipPicksOf(o.animations);
             RunExport("Export FBX", "dialog.export.progress", target, exports.PrepareFbx(target, options));
+            return true;
+        });
+
+    unity_.Draw(
+        "dialog.unity.title", "dialog.mdx.export",
+        [&](UnityChoices& o) { ClipTabs(o.animations, [&] {
+            ImGui::TextDisabled("%s", io::PathToUtf8(unity_.Target()).c_str());
+            ImGui::Separator();
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.0f);
+            ImGui::InputFloat(i18n::tr("dialog.unity.scale"), &o.scale, 0.0f, 0.0f, "%.6f");
+            o.scale = std::max(o.scale, 1e-6f);
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.0f);
+            ImGui::InputFloat(i18n::tr("dialog.unity.rotation_tolerance"), &o.rotationToleranceDeg, 0.0f, 0.0f, "%.3f");
+            o.rotationToleranceDeg = std::max(o.rotationToleranceDeg, 0.0f);
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.0f);
+            ImGui::SliderInt(i18n::tr("dialog.unity.team_color"), &o.teamColor, 0, 23, "%d");
+            ImGui::Separator();
+            ImGui::TextDisabled("%s", i18n::tr("dialog.unity.sequences"));
+        }); },
+        [&](const std::filesystem::path& target, const UnityChoices& o) {
+            UnityExportOptions options;
+            options.unitScale = o.scale;
+            options.rotationToleranceDeg = o.rotationToleranceDeg;
+            options.teamColor = static_cast<u32>(o.teamColor);
+            options.clips = ClipPicksOf(o.animations);
+            RunExport("Export Unity", "dialog.export.progress", target, exports.PrepareUnity(target, options));
             return true;
         });
 

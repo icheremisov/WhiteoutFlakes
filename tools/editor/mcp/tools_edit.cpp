@@ -586,9 +586,9 @@ ToolOutcome RunDocSave(ToolContext& context) {
         return Done(ErrorResult(error));
     const bool textures = context.args.boolOf("textures", true);
     if (ext != ".wem" && ext != ".mdx" && ext != ".mdl" && ext != ".m3" && ext != ".gltf" && ext != ".glb" &&
-        ext != ".fbx" && ext != ".obj" && !print)
+        ext != ".fbx" && ext != ".obj" && ext != ".wc3fx" && !print)
         return Done(ErrorResult("'" + ext + "' is not a format doc_save writes: .wem, .mdx, .mdl, .m3, .gltf, .glb, "
-                                ".fbx, .obj, .3mf or .stl."));
+                                ".fbx, .obj, .wc3fx (a Unity package folder), .3mf or .stl."));
     // Each format's options as its dialog starts them, the call's over them;
     // a bad one refuses the save before anything is written.
     MdxExportOptions mdx;
@@ -605,6 +605,7 @@ ToolOutcome RunDocSave(ToolContext& context) {
     fbx.textures = textures;
     ObjExportOptions obj;
     obj.textures = textures;
+    UnityExportOptions unity;
     // The pose on screen, the named file alone, as the dialog starts them.
     PrintExportOptions printing;
     printing.pose = app.Exports().CurrentPose();
@@ -623,6 +624,8 @@ ToolOutcome RunDocSave(ToolContext& context) {
         patched = Patched(app, context.args, fbx, error);
     else if (ext == ".obj")
         patched = Patched(app, context.args, obj, error);
+    else if (ext == ".wc3fx")
+        patched = Patched(app, context.args, unity, error);
     else if (print) {
         // A preset fills the wall and the files, as the dialog's does; the
         // call's own fields stay over it.
@@ -650,6 +653,8 @@ ToolOutcome RunDocSave(ToolContext& context) {
         outcome = app.Exports().ExportGltf(full, gltf);
     } else if (ext == ".fbx") {
         outcome = app.Exports().ExportFbx(full, fbx);
+    } else if (ext == ".wc3fx") {
+        outcome = app.Exports().ExportUnity(full.parent_path(), unity);
     } else if (print) {
         outcome = app.Exports().ExportPrint(full, printing);
     } else {

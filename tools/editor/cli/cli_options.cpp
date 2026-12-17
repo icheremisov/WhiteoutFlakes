@@ -610,6 +610,14 @@ constexpr std::array kOptions = {
         "write it as Autodesk FBX, skeleton, skin and every clip a take, and exit "
         "(textures beside it as PNG)",
         ROW_PATH(convert.fbxPath)},
+    Option{"--export-unity", "", "s", Group::Conversion, "<dir>",
+        "write it as a Unity package (.fbx, .wc3fx, textures/) into the folder, and exit",
+        ROW_PATH(convert.unityPath)},
+    Option{"--unity-scale", "", "f", Group::Conversion, "<f>",
+        "Unity metres per Warcraft III unit (default 1/128)", ROW_FLOAT(convert.unity.unitScale)},
+    Option{"--unity-rot-tol", "", "f", Group::Conversion, "<deg>",
+        "rotation keys within this many degrees of the curve are dropped (default 0.05)",
+        ROW_FLOAT(convert.unity.rotationToleranceDeg)},
     Option{"--export-fbx-axes", "", "s", Group::Conversion, "<name>",
         "y-up (default) | z-up (3ds Max) | native",
         [](CliOptions& o, Values v, std::vector<std::string>&) {
@@ -1263,6 +1271,8 @@ RunMode SelectRunMode(const CliOptions& o) {
         return RunMode::ExportObj;
     if (!o.convert.fbxPath.empty())
         return RunMode::ExportFbx;
+    if (!o.convert.unityPath.empty())
+        return RunMode::ExportUnity;
     if (!o.convert.printPath.empty())
         return RunMode::ExportPrint;
     if (!o.convert.saveM3Path.empty())

@@ -75,6 +75,8 @@ const char* ModelFlagOf(RunMode mode) {
         return "--export-obj";
     case RunMode::ExportFbx:
         return "--export-fbx";
+    case RunMode::ExportUnity:
+        return "--export-unity";
     case RunMode::ExportPrint:
         return "--export-3mf";
     case RunMode::SaveM3:
@@ -224,6 +226,8 @@ bool Convert(ViewerApp& app, const ConvertOptions& c, RunMode mode) {
         return logged("Export OBJ", exports.ExportObj(c.objPath, c.obj));
     case RunMode::ExportFbx:
         return logged("Export FBX", exports.ExportFbx(c.fbxPath, c.fbx));
+    case RunMode::ExportUnity:
+        return logged("Export Unity", exports.ExportUnity(c.unityPath, c.unity));
     case RunMode::ExportPrint:
         return logged("Export 3D print", exports.ExportPrint(c.printPath, c.print));
     case RunMode::SaveM3:
@@ -560,6 +564,7 @@ i32 RunViewer(renderer::RenderService& renderer, renderer::SceneManager& scene,
     case RunMode::ExportGltf:
     case RunMode::ExportObj:
     case RunMode::ExportFbx:
+    case RunMode::ExportUnity:
     case RunMode::ExportPrint:
     case RunMode::SaveM3:
     case RunMode::SaveMdx:

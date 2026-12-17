@@ -986,7 +986,8 @@ endforeach()
 target_sources(viewer_convert_test PRIVATE ${WDX_CONVERT_HEADER_TUS})
 # Export to Unity: the package skeleton and, with later stages, its curves and
 # clips, held to the numbers the Unity importer reads back.
-wdx_add_test(unity_export_test unity_export_test.cpp)
+wdx_add_test(unity_export_test unity_export_test.cpp
+             "${WhiteoutFlakes_SOURCE_DIR}/tools/editor/cli/cli_options.cpp")
 target_link_libraries(unity_export_test PRIVATE WhiteoutFlakesConvert)
 target_include_directories(unity_export_test PRIVATE
                            "${WhiteoutFlakes_SOURCE_DIR}/tools/editor"

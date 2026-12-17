@@ -63,6 +63,8 @@ public:
     void ExportGltf();
     void ExportObj();
     void ExportFbx();
+    /// The Unity package (UnityExportOptions): asks for a folder, not a file.
+    void ExportUnity();
     /// File ▸ Export ▸ 3D Print (print_dialog.h).
     void ExportPrint();
     /// File ▸ Commit: an existing archive picked in the native dialog, then
@@ -262,6 +264,13 @@ private:
         i32 clothDetail = 1;
         ClipChoices animations;
     };
+    // Export to Unity: a folder holds the package, so the target is one.
+    struct UnityChoices {
+        f32 scale = 1.0f / 128.0f;
+        f32 rotationToleranceDeg = 0.05f;
+        i32 teamColor = 0; // the player, 0 = red
+        ClipChoices animations;
+    };
     /// The physics rows' counts and saved choices, as each dialog opens.
     void PreparePhysicsChoices();
     /// Hands @p row each row of @p o Settings keeps (`[Export]`): what the
@@ -349,6 +358,7 @@ private:
     ui::OptionsModal<GltfChoices> gltf_;
     ui::OptionsModal<ObjChoices> obj_;
     ui::OptionsModal<FbxChoices> fbx_;
+    ui::OptionsModal<UnityChoices> unity_;
     ui::OptionsModal<M3SaveChoices> m3Save_;
     ui::OptionsModal<CommitChoices> commit_;
     std::unique_ptr<PrintDialog> print_;

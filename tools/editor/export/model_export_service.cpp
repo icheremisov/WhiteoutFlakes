@@ -13,6 +13,7 @@
 #include "export/mdx_save.h"
 #include "export/gltf_export.h"
 #include "export/fbx_export.h"
+#include "export/unity/unity_export.h"
 #include "export/obj_export.h"
 #include "export/print/print_export.h"
 #include "io/file_content_provider.h"
@@ -808,6 +809,7 @@ ModelCapabilities ModelExportService::Capabilities() const {
     caps.exportGltf = caps.exportWem;
     caps.exportObj = caps.exportWem;
     caps.exportFbx = caps.exportWem;
+    caps.exportUnity = caps.exportWem && IsMdxSource(actor);
     caps.exportPrint = caps.exportWem;
     caps.saveWem = held;
     caps.saveM3 = !held && IsM3Source(actor);
@@ -1118,6 +1120,35 @@ ExportRun ModelExportService::PrepareFbx(const std::filesystem::path& outPath, c
             outcome.summary.push_back(Format("Textures: %d %s, %d failed", report.textures.exported,
                                              request.options.embedMedia ? "embedded" : "exported",
                                              report.textures.failed));
+        return outcome;
+    };
+}
+
+ExportOutcome ModelExportService::ExportUnity(const std::filesystem::path& folder, const UnityExportOptions& options) {
+    return PrepareUnity(folder, options)({});
+}
+
+ExportRun ModelExportService::PrepareUnity(const std::filesystem::path& folder, const UnityExportOptions& options) {
+    model::Actor* actor = playback_.FocusActor();
+    auto* source = actor ? dynamic_cast<renderer::model::IModelSource*>(actor->animation.Source().get()) : nullptr;
+    if (!source)
+        return RefusedRun("no model on screen");
+
+    ExportSubject subject = SubjectFor(*source, folder);
+    subject.document = HeldDocument();
+    return [subject, options](const ExportHooks& hooks) mutable {
+        subject.progress = hooks.progress;
+        subject.onHost = hooks.onHost;
+        const tools::unity_export::UnityExportResult result = tools::unity_export::ExportModelAsUnity(subject, options);
+        ExportOutcome outcome;
+        if (!result.ok) {
+            outcome.error = result.error;
+            return outcome;
+        }
+        outcome.ok = true;
+        outcome.summary.push_back(Format("Saved Unity package: %s", io::PathToUtf8(result.folder).c_str()));
+        for (const std::string& line : result.report)
+            outcome.summary.push_back("Not exported: " + line);
         return outcome;
     };
 }

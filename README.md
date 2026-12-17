@@ -225,7 +225,7 @@ can also [read it here](guide/markdown/edit-mode.md).
   StarCraft II map, mod or MPQ. A Warcraft III map lists each file in its
   imports, so the World Editor's Import Manager keeps it.
 - **Command line.** Exports also run without the window: `--export-mdx`,
-  `--export-m3`, `--export-gltf`, `--export-fbx`, `--export-obj`,
+  `--export-m3`, `--export-gltf`, `--export-fbx`, `--export-unity`, `--export-obj`,
   `--commit-mdx`, `--commit-m3`, and more.
 
 ## Web viewer

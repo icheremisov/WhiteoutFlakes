@@ -7,6 +7,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "cli/cli_options.h"
 #include "export/unity/unity_clips.h"
 #include "export/unity/unity_curves.h"
 #include "export/unity/unity_export.h"
@@ -2219,4 +2220,30 @@ TEST_CASE("cine cameras keep the adapter's vertical fov", "[unity]") {
     TempDir other;
     REQUIRE(Export(f, other.path).ok);
     CHECK(ReadJson(other.path / "quad.wc3fx").arrayOf("cameras").at(0).find("fovVertical") == nullptr);
+}
+
+TEST_CASE("cli exports a unity package", "[unity]") {
+    TempDir temp;
+    const std::string out = io::PathToUtf8(temp.path / "pkg");
+    const cli::ParseResult parsed = cli::Parse(std::vector<std::string>{
+        "quad.mdx", "--export-unity", out, "--unity-scale", "0.5", "--unity-rot-tol", "0.2"});
+    REQUIRE_FALSE(parsed.exitCode.has_value());
+    CHECK(cli::SelectRunMode(parsed.options) == cli::RunMode::ExportUnity);
+    const cli::ConvertOptions& convert = parsed.options.convert;
+    CHECK(io::PathToUtf8(convert.unityPath) == out);
+    CHECK(convert.unity.unitScale == 0.5f);
+    CHECK(convert.unity.rotationToleranceDeg == 0.2f);
+
+    // What the service hands the exporter: the CLI's folder and options.
+    Exported e(uf::QuadEffect());
+    ExportSubject subject;
+    subject.source = &e.adapter;
+    subject.provider = &e.provider;
+    subject.outPath = convert.unityPath;
+    subject.modelName = "quad";
+    const UnityExportResult result = ExportModelAsUnity(subject, convert.unity);
+    INFO(result.error);
+    REQUIRE(result.ok);
+    CHECK(fs::exists(convert.unityPath / "quad.wc3fx"));
+    CHECK(fs::exists(convert.unityPath / "quad.fbx"));
 }
