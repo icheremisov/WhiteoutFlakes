@@ -9,6 +9,7 @@
 #include "core/surface_vocabulary.h"
 #include "core/vertex_layout.h"
 #include "particle.h"
+#include "renderer/particle/base/particle_squirt.h"
 #include "renderer/particle/sc2/sc2_compose.h"
 #include "renderer/sc2/sc2_projector_life.h"
 #include "whiteout/flakes/model_types.h"
@@ -550,8 +551,7 @@ struct TexAnimData {
 };
 
 struct PE2State {
-    f32 lastEmissionRate = 0.0f;
-    bool emissionValid = false;
+    particle::SquirtEdgeState squirt;
 };
 
 /// @brief Last frame's squirt state for one SC2 `PAR_` emitter.

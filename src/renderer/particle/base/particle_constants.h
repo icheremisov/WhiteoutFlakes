@@ -38,6 +38,9 @@ inline constexpr f32 kLifespanVarianceUnit = 1.0f / 32768.0f;
 /// A particle's lifespan never drops below this, whatever the variance says.
 inline constexpr f32 kMinLifespan = 0.001f;
 
+/// The emission rate a squirting PE2 emitter must cross upward to fire its burst.
+inline constexpr f32 kWc3SquirtEdgeRate = 0.02f;
+
 inline i16 QuantizeLifespanVariance(f32 r) {
     return (r < 1.0f) ? (r > -1.0f ? static_cast<i16>(r * kLifespanVarianceQuant + 0.5f)
                                    : static_cast<i16>(-32767))

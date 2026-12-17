@@ -166,15 +166,8 @@ void ApplyParticleFrameStates(Actor& mi, const FrameState& state,
 
         // The squirt edge (rate crossing zero) is actor state, not emitter
         // state: it needs last frame's rate, which lives on the actor.
-        if (ps.squirting) {
-            auto& st = mi.render.pe2State[i];
-            if (st.emissionValid) {
-                if (ps.emissionRate > 0.02f && st.lastEmissionRate <= 0.02f)
-                    em->SetSquirtPending(true);
-            }
-            st.lastEmissionRate = ps.emissionRate;
-            st.emissionValid = true;
-        }
+        if (ps.squirting && particle::SquirtEdge(ps.emissionRate, mi.render.pe2State[i].squirt))
+            em->SetSquirtPending(true);
     }
 }
 

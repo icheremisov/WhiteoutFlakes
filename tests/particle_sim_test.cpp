@@ -13,6 +13,7 @@
 #include "renderer/particle/base/child_model_emitter.h"
 #include "renderer/particle/base/model_particle_emitter.h"
 #include "renderer/particle/base/particle_motion.h"
+#include "renderer/particle/base/particle_squirt.h"
 #include "renderer/particle/output/particle_trace.h"
 #include "renderer/particle/particle_service.h"
 
@@ -1059,4 +1060,19 @@ TEST_CASE("a finished SPL splat stays until its ring overwrites it", "[particle]
         CHECK(std::none_of(all.begin(), all.end(),
                            [](const auto& vtx) { return vtx.color.w == 0.5f; }));
     }
+}
+
+TEST_CASE("squirt edge matches actor_eval", "[particle][squirt]") {
+    SquirtEdgeState st;
+    const float rates[] = {0, 5, 5, 0, 0.01f, 3, 0, 7};
+    std::vector<int> fired;
+    for (int i = 0; i < 8; ++i)
+        if (SquirtEdge(rates[i], st))
+            fired.push_back(i);
+    REQUIRE(fired == std::vector<int>{1, 5, 7});
+
+    SquirtEdgeState first;
+    REQUIRE_FALSE(SquirtEdge(5.0f, first)); // no previous frame: no edge
+    REQUIRE(first.valid);
+    REQUIRE(first.lastRate == 5.0f);
 }
