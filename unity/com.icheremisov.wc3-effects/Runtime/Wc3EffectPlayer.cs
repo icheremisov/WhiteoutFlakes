@@ -200,8 +200,14 @@ namespace Wc3Effects
             if (released)
                 return;
             released = true;
-            Released?.Invoke(this);
-            Destroy(gameObject);
+            try
+            {
+                Released?.Invoke(this);
+            }
+            finally
+            {
+                Destroy(gameObject);
+            }
         }
 
         // Swaps each promotable layer to its blended variant while its alpha is below opaque.

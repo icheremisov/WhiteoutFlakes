@@ -89,6 +89,10 @@ namespace Wc3Effects.Editor
         public float unitScale = 1;
         public bool uvFlipV;
         public float? gammaBackground;
+        /// <summary>0 when the document carries none.</summary>
+        public int schemaVersion;
+        /// <summary>The newest <see cref="schemaVersion"/> this reader understands.</summary>
+        public const int SupportedSchema = 1;
         public List<Texture> textures = new();
         public List<Node> nodes = new();
         public List<Geoset> geosets = new();
@@ -103,6 +107,7 @@ namespace Wc3Effects.Editor
             var root = Obj(new Reader(text).Document());
             var fx = new Wc3EffectJson
             {
+                schemaVersion = Int(root, "schemaVersion"),
                 unitScale = Num(root, "unitScale", 1),
                 uvFlipV = Bool(root, "uvFlipV"),
                 gammaBackground = root.TryGetValue("gammaBackground", out var g) ? (float)(double)g : null,

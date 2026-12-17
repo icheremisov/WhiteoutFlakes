@@ -1,4 +1,5 @@
 #if UNITY_EDITOR
+using System;
 using System.Collections;
 using System.Linq;
 using NUnit.Framework;
@@ -151,6 +152,24 @@ namespace Wc3Effects.Tests
             yield return null;
             Assert.IsTrue(go == null, "not destroyed");
             Assert.AreEqual(1, released);
+        }
+
+        [UnityTest]
+        public IEnumerator ThrowingReleasedSubscriberStillDestroys()
+        {
+            var player = Spawn("AnimatedEffect");
+            var go = player.gameObject;
+            player.Released += _ => throw new InvalidOperationException("subscriber");
+            player.Play("Stand");
+            try
+            {
+                player.Release();
+            }
+            catch (InvalidOperationException)
+            {
+            }
+            yield return null;
+            Assert.IsTrue(go == null, "kept alive by a throwing subscriber");
         }
 
         [UnityTest]

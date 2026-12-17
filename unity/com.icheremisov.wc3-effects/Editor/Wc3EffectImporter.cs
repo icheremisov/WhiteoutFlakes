@@ -18,7 +18,9 @@ namespace Wc3Effects.Editor
     [ScriptedImporter(2, "wc3fx", 1000)]
     public class Wc3EffectImporter : ScriptedImporter
     {
-        public Color teamColor = new(1, 0.0118f, 0.0118f, 1);
+        // Team colour is baked into the exported PNGs and WC3_REPLACEABLE is never enabled on them, so
+        // this reaches _TeamColor only; hidden until neutral swatches are exported.
+        [HideInInspector] public Color teamColor = new(1, 0.0118f, 0.0118f, 1);
         [Tooltip("Use gammaBackground below instead of the value the export carries.")]
         public bool overrideGammaBackground;
         [Tooltip("The background gamma blending is emulated against (§6.10).")]
@@ -52,6 +54,18 @@ namespace Wc3Effects.Editor
         void Import()
         {
             var fx = Wc3EffectJson.Parse(File.ReadAllText(ctx.assetPath));
+            if (fx.schemaVersion > Wc3EffectJson.SupportedSchema)
+            {
+                ctx.LogImportError($"{ctx.assetPath}: schemaVersion {fx.schemaVersion} is newer than this package " +
+                                   $"reads ({Wc3EffectJson.SupportedSchema}); update com.icheremisov.wc3-effects");
+                return;
+            }
+            if (Shader.Find(Wc3LayerKeys.ShaderName) == null)
+            {
+                ctx.LogImportError($"{ctx.assetPath}: shader \"{Wc3LayerKeys.ShaderName}\" not found; " +
+                                   "is the package's Shaders folder imported?");
+                return;
+            }
             var dir = Path.GetDirectoryName(ctx.assetPath)!.Replace('\\', '/');
             var name = Path.GetFileNameWithoutExtension(ctx.assetPath);
 
