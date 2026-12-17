@@ -278,9 +278,9 @@ TEST_CASE("rotation maps like the position basis", "[unity]") {
         const Vector3f v{d(rng), d(rng), d(rng)};
         const Vector3f want = ToUnityDirection(Rotate(q, v));
         const Vector3f got = Rotate(ToUnityRotation(q), ToUnityDirection(v));
-        CHECK(got.x == Approx(want.x).margin(1e-5));
-        CHECK(got.y == Approx(want.y).margin(1e-5));
-        CHECK(got.z == Approx(want.z).margin(1e-5));
+        CHECK(got.x == Approx(want.x).epsilon(0).margin(1e-5));
+        CHECK(got.y == Approx(want.y).epsilon(0).margin(1e-5));
+        CHECK(got.z == Approx(want.z).epsilon(0).margin(1e-5));
     }
 }
 
@@ -298,15 +298,15 @@ TEST_CASE("handedness flips", "[unity]") {
     const Vector3f px = ToUnityPosition(space, {1, 0, 0});
     const Vector3f py = ToUnityPosition(space, {0, 1, 0});
     const Vector3f pz = ToUnityPosition(space, {0, 0, 1});
-    CHECK(px.x == Approx(0).margin(1e-9));
-    CHECK(px.y == Approx(0).margin(1e-9));
+    CHECK(px.x == Approx(0).epsilon(0).margin(1e-9));
+    CHECK(px.y == Approx(0).epsilon(0).margin(1e-9));
     CHECK(px.z == Approx(k));
     CHECK(py.x == Approx(-k));
-    CHECK(py.y == Approx(0).margin(1e-9));
-    CHECK(py.z == Approx(0).margin(1e-9));
-    CHECK(pz.x == Approx(0).margin(1e-9));
+    CHECK(py.y == Approx(0).epsilon(0).margin(1e-9));
+    CHECK(py.z == Approx(0).epsilon(0).margin(1e-9));
+    CHECK(pz.x == Approx(0).epsilon(0).margin(1e-9));
     CHECK(pz.y == Approx(k));
-    CHECK(pz.z == Approx(0).margin(1e-9));
+    CHECK(pz.z == Approx(0).epsilon(0).margin(1e-9));
 }
 
 TEST_CASE("decompose round-trips", "[unity]") {
@@ -322,9 +322,9 @@ TEST_CASE("decompose round-trips", "[unity]") {
         const UnityTrs trs = DecomposeToUnity(space, m);
         const Vector3f wantT = ToUnityPosition(space, t);
         const Vector3f wantS = ToUnityScale(s);
-        CHECK(trs.t.x == Approx(wantT.x).margin(1e-5));
-        CHECK(trs.t.y == Approx(wantT.y).margin(1e-5));
-        CHECK(trs.t.z == Approx(wantT.z).margin(1e-5));
+        CHECK(trs.t.x == Approx(wantT.x).epsilon(0).margin(1e-5));
+        CHECK(trs.t.y == Approx(wantT.y).epsilon(0).margin(1e-5));
+        CHECK(trs.t.z == Approx(wantT.z).epsilon(0).margin(1e-5));
         CHECK(trs.s.x == Approx(wantS.x).epsilon(1e-4));
         CHECK(trs.s.y == Approx(wantS.y).epsilon(1e-4));
         CHECK(trs.s.z == Approx(wantS.z).epsilon(1e-4));
@@ -368,10 +368,84 @@ TEST_CASE("decompose mirrored matrices", "[unity]") {
         const Matrix44f rot = Matrix44f::rotation(trs.r);
         const float sv[3] = {trs.s.x, trs.s.y, trs.s.z};
         for (int p = 0; p < 3; ++p)
-            for (int q = 0; q < 3; ++q) CHECK(rot.data[p][q] * sv[q] == Approx(e[p][q]).margin(1e-4));
+            for (int q = 0; q < 3; ++q) CHECK(rot.data[p][q] * sv[q] == Approx(e[p][q]).epsilon(0).margin(1e-4));
         const Vector3f wantT = ToUnityPosition(space, t);
-        CHECK(trs.t.x == Approx(wantT.x).margin(1e-4));
-        CHECK(trs.t.y == Approx(wantT.y).margin(1e-4));
-        CHECK(trs.t.z == Approx(wantT.z).margin(1e-4));
+        CHECK(trs.t.x == Approx(wantT.x).epsilon(0).margin(1e-4));
+        CHECK(trs.t.y == Approx(wantT.y).epsilon(0).margin(1e-4));
+        CHECK(trs.t.z == Approx(wantT.z).epsilon(0).margin(1e-4));
     }
+}
+
+namespace {
+
+// Rotation matrix of trs.r times diag(trs.s) against basis * A * basis^T of the source.
+void CheckRecomposes(const UnitySpace& space, const Matrix44f& m, const UnityTrs& trs) {
+    const float basis[3][3] = {{0, -1, 0}, {0, 0, 1}, {1, 0, 0}};
+    float a[3][3], e[3][3] = {};
+    for (int p = 0; p < 3; ++p)
+        for (int q = 0; q < 3; ++q) a[p][q] = m.data[q][p];
+    for (int p = 0; p < 3; ++p)
+        for (int q = 0; q < 3; ++q)
+            for (int u = 0; u < 3; ++u)
+                for (int v = 0; v < 3; ++v) e[p][q] += basis[p][u] * a[u][v] * basis[q][v];
+    const Matrix44f rot = Matrix44f::rotation(trs.r);
+    const float sv[3] = {trs.s.x, trs.s.y, trs.s.z};
+    for (int p = 0; p < 3; ++p)
+        for (int q = 0; q < 3; ++q) {
+            REQUIRE(std::isfinite(rot.data[p][q]));
+            CHECK(rot.data[p][q] * sv[q] == Approx(e[p][q]).epsilon(0).margin(1e-4));
+        }
+    const Vector3f wantT = ToUnityPosition(space, {m.data[3][0], m.data[3][1], m.data[3][2]});
+    CHECK(trs.t.x == Approx(wantT.x).epsilon(0).margin(1e-4));
+    CHECK(trs.t.y == Approx(wantT.y).epsilon(0).margin(1e-4));
+    CHECK(trs.t.z == Approx(wantT.z).epsilon(0).margin(1e-4));
+    CHECK(std::isfinite(trs.s.x));
+    CHECK(std::isfinite(trs.s.y));
+    CHECK(std::isfinite(trs.s.z));
+    CHECK(std::isfinite(trs.shear));
+    CHECK(std::isfinite(trs.r.x + trs.r.y + trs.r.z + trs.r.w));
+}
+
+} // namespace
+
+TEST_CASE("decompose degenerate scales stays finite", "[unity]") {
+    std::mt19937 rng(21);
+    std::uniform_real_distribution<float> pos(-300.0f, 300.0f);
+    std::uniform_real_distribution<float> scl(0.1f, 10.0f);
+    const UnitySpace space{UnityExportOptions{}.unitScale};
+    for (const float tiny : {0.0f, 1e-6f}) {
+        for (int i = 0; i < 300; ++i) {
+            const Vector3f t{pos(rng), pos(rng), pos(rng)};
+            const Quaternion r = RandomUnit(rng);
+            Vector3f s{scl(rng), scl(rng), scl(rng)};
+            const int zeros = 1 + i % 3; // one, two or all three axes collapsed
+            const int skip = (i / 3) % 3;
+            for (int k = 0; k < zeros; ++k) (&s.x)[(skip + k) % 3] = tiny;
+            const Matrix44f m = io::Vec3QuatScaleToMatrix44f(t, r, s, {0, 0, 0});
+            const UnityTrs trs = DecomposeToUnity(space, m);
+            CheckRecomposes(space, m, trs);
+            if (zeros == 1) CHECK(AngleDeg(trs.r, ToUnityRotation(r)) < 0.05f);
+        }
+    }
+}
+
+TEST_CASE("decompose keeps the rotation of a flattened node", "[unity]") {
+    const UnitySpace space{UnityExportOptions{}.unitScale};
+    const float h = std::sqrt(0.5f);
+    const Quaternion r{0, 0, h, h}; // 90 degrees about Z
+    const Matrix44f m = io::Vec3QuatScaleToMatrix44f({1, 2, 3}, r, {0, 1, 1}, {0, 0, 0});
+    const UnityTrs trs = DecomposeToUnity(space, m);
+    CheckRecomposes(space, m, trs);
+    CHECK(AngleDeg(trs.r, ToUnityRotation(r)) < 0.05f);
+}
+
+TEST_CASE("decompose an all-zero linear part", "[unity]") {
+    const UnitySpace space{UnityExportOptions{}.unitScale};
+    const Matrix44f m = io::Vec3QuatScaleToMatrix44f({5, 6, 7}, {0, 0, 0, 1}, {0, 0, 0}, {0, 0, 0});
+    const UnityTrs trs = DecomposeToUnity(space, m);
+    CheckRecomposes(space, m, trs);
+    CHECK(AngleDeg(trs.r, Quaternion{0, 0, 0, 1}) < 1e-4f);
+    CHECK(trs.s.x == 0.0f);
+    CHECK(trs.s.y == 0.0f);
+    CHECK(trs.s.z == 0.0f);
 }

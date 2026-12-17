@@ -102,6 +102,72 @@ Quaternion QuaternionFromRotation(const Mat3& m) {
             static_cast<f32>(w * k)};
 }
 
+using Vec3 = std::array<double, 3>;
+
+double Dot(const Vec3& a, const Vec3& b) {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+Vec3 Cross(const Vec3& a, const Vec3& b) {
+    return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+}
+
+Vec3 Column(const Mat3& a, int j) {
+    return {a[0][j], a[1][j], a[2][j]};
+}
+
+// The rotation of a matrix that has lost rank (a zero scale on an axis): the
+// columns that survive give the frame, a cross product completes it, so a node
+// scaled to 0 on one axis keeps its rotation. No column at all gives identity.
+Mat3 FrameFromColumns(const Mat3& a, double maxNorm) {
+    const double tol = maxNorm * 1e-5;
+    const Vec3 col[3] = {Column(a, 0), Column(a, 1), Column(a, 2)};
+    int first = 0;
+    for (int j = 1; j < 3; ++j)
+        if (Dot(col[j], col[j]) > Dot(col[first], col[first])) first = j;
+    if (maxNorm <= 0) return {{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}};
+
+    const double n0 = std::sqrt(Dot(col[first], col[first]));
+    const Vec3 u{col[first][0] / n0, col[first][1] / n0, col[first][2] / n0};
+
+    // The second axis: the remaining column that leans furthest off `u`.
+    int second = -1;
+    double best = tol;
+    Vec3 v{};
+    for (int j = 0; j < 3; ++j) {
+        if (j == first) continue;
+        const double d = Dot(col[j], u);
+        const Vec3 r{col[j][0] - d * u[0], col[j][1] - d * u[1], col[j][2] - d * u[2]};
+        const double n = std::sqrt(Dot(r, r));
+        if (n > best) {
+            best = n;
+            second = j;
+            v = {r[0] / n, r[1] / n, r[2] / n};
+        }
+    }
+    if (second < 0) {
+        // Rank one: any perpendicular will do.
+        const int axis = std::abs(u[0]) < 0.6 ? 0 : 1;
+        Vec3 e{0, 0, 0};
+        e[axis] = 1;
+        const Vec3 c = Cross(u, e);
+        const double n = std::sqrt(Dot(c, c));
+        v = {c[0] / n, c[1] / n, c[2] / n};
+        second = (first + 1) % 3;
+    }
+    const int third = 3 - first - second;
+    Vec3 w = Cross(u, v);
+    // (first, second, third) is a cyclic order, or its mirror.
+    if (((second - first + 3) % 3) != 1) w = {-w[0], -w[1], -w[2]};
+    Mat3 r{};
+    for (int i = 0; i < 3; ++i) {
+        r[i][first] = u[i];
+        r[i][second] = v[i];
+        r[i][third] = w[i];
+    }
+    return r;
+}
+
 } // namespace
 
 Vector3f ToUnityPosition(const UnitySpace& space, const Vector3f& wc3) {
@@ -130,11 +196,19 @@ UnityTrs DecomposeToUnity(const UnitySpace& space, const Matrix44f& wc3Local) {
         for (int j = 0; j < 3; ++j) a[i][j] = wc3Local.data[j][i];
     a = Mul(Mul(kBasis, a), Transpose(kBasis));
 
-    const bool flipped = Det(a) < 0;
+    double maxNorm = 0;
+    for (int j = 0; j < 3; ++j) {
+        const Vec3 c = Column(a, j);
+        maxNorm = std::max(maxNorm, std::sqrt(Dot(c, c)));
+    }
+    const double det = Det(a);
+    // Well-conditioned: polar decomposition. Otherwise rebuild the frame from the columns.
+    const bool wellConditioned = std::abs(det) > 1e-4 * maxNorm * maxNorm * maxNorm;
+    const bool flipped = wellConditioned && det < 0;
     if (flipped)
         for (int i = 0; i < 3; ++i) a[i][0] = -a[i][0];
 
-    const Mat3 rot = PolarRotation(a);
+    const Mat3 rot = wellConditioned ? PolarRotation(a) : FrameFromColumns(a, maxNorm);
     const Mat3 p = Mul(Transpose(rot), a);
     out.r = QuaternionFromRotation(rot);
     out.s = {static_cast<f32>(flipped ? -p[0][0] : p[0][0]), static_cast<f32>(p[1][1]),
