@@ -88,14 +88,15 @@ public static class Wc3CaptureRunner
         foreach (var b in billboards)
             b.target = cam;
         // LateUpdate does not run outside Play Mode: call the player's promotion by hand.
-        var lateUpdate = typeof(Wc3EffectPlayer).GetMethod("LateUpdate", BindingFlags.Instance | BindingFlags.NonPublic);
+        var lateUpdate = typeof(Wc3EffectPlayer).GetMethod("LateUpdate", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new MissingMethodException("Wc3EffectPlayer.LateUpdate not found: layer promotion would be skipped");
 
         player.Play(seq);
         for (var n = 0; n < frameCount; ++n)
         {
             if (n > 0)
                 player.Advance(1f / fps);
-            lateUpdate?.Invoke(player, null);
+            lateUpdate.Invoke(player, null);
             foreach (var b in billboards)
                 b.Apply();
 
