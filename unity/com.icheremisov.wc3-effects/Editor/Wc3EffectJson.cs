@@ -77,6 +77,26 @@ namespace Wc3Effects.Editor
             public Color geosetColor = Color.white;
         }
 
+        /// <summary>One curve per live parameter; an empty array when the exporter wrote none.</summary>
+        public class EmitterParams
+        {
+            public Vector4[] rate, speed, variation, latitude, gravity, width, length, visible;
+        }
+
+        public class Emitter
+        {
+            public string name, node, blend, template;
+            public bool modelSpace, squirt, headOn, tailOn, xyQuad, sort, lineEmitter;
+            public int texture, replaceable, rows, cols, priorityPlane, tier;
+            public Vector3 localT, localS = Vector3.one;
+            public Quaternion localR = Quaternion.identity;
+            public float lifeSpan, tailLength, longitude, midTime;
+            public Vector4[] color = new Vector4[3];
+            public Vector3 size, headLife, headDecay, tailLife, tailDecay;
+            public List<EmitterParams> sequences = new();
+            public List<EmitterParams> globalSequences = new();
+        }
+
         public class Camera
         {
             public string name;
@@ -92,13 +112,14 @@ namespace Wc3Effects.Editor
         /// <summary>0 when the document carries none.</summary>
         public int schemaVersion;
         /// <summary>The newest <see cref="schemaVersion"/> this reader understands.</summary>
-        public const int SupportedSchema = 1;
+        public const int SupportedSchema = 2;
         public List<Texture> textures = new();
         public List<Node> nodes = new();
         public List<Geoset> geosets = new();
         public List<Sequence> sequences = new();
         public List<Sequence> globalSequences = new();
         public List<Layer> layers = new();
+        public List<Emitter> emitters = new();
         public List<Camera> cameras = new();
         public List<string> report = new();
 
@@ -161,6 +182,8 @@ namespace Wc3Effects.Editor
                     geosetColor = color.Length >= 3 ? new Color(color[0], color[1], color[2], 1) : Color.white,
                 });
             }
+            foreach (var o in Objs(root, "emitters"))
+                fx.emitters.Add(ReadEmitter(o));
             foreach (var o in Objs(root, "cameras"))
                 fx.cameras.Add(new Camera
                 {
@@ -176,6 +199,75 @@ namespace Wc3Effects.Editor
                 fx.report.AddRange(Arr(r).OfType<string>());
             return fx;
         }
+
+        static Emitter ReadEmitter(Dictionary<string, object> o)
+        {
+            var local = o.TryGetValue("local", out var l) ? Obj(l) : new Dictionary<string, object>();
+            var r = Nums(local, "r");
+            var e = new Emitter
+            {
+                name = Str(o, "name"),
+                node = Str(o, "node"),
+                blend = Str(o, "blend"),
+                template = Str(o, "template"),
+                modelSpace = Bool(o, "modelSpace"),
+                squirt = Bool(o, "squirt"),
+                headOn = Bool(o, "headOn"),
+                tailOn = Bool(o, "tailOn"),
+                xyQuad = Bool(o, "xyQuad"),
+                sort = Bool(o, "sort"),
+                lineEmitter = Bool(o, "lineEmitter"),
+                texture = Int(o, "texture", -1),
+                replaceable = Int(o, "replaceable"),
+                rows = Int(o, "rows", 1),
+                cols = Int(o, "cols", 1),
+                priorityPlane = Int(o, "priorityPlane"),
+                tier = Int(o, "tier"),
+                localT = Vec3(local, "t"),
+                localR = r.Length >= 4 ? new Quaternion(r[0], r[1], r[2], r[3]) : Quaternion.identity,
+                localS = local.ContainsKey("s") ? Vec3(local, "s") : Vector3.one,
+                lifeSpan = Num(o, "lifeSpan"),
+                tailLength = Num(o, "tailLength"),
+                longitude = Num(o, "longitude"),
+                midTime = Num(o, "midTime"),
+                size = Vec3(o, "size"),
+                headLife = Vec3(o, "headLife"),
+                headDecay = Vec3(o, "headDecay"),
+                tailLife = Vec3(o, "tailLife"),
+                tailDecay = Vec3(o, "tailDecay"),
+            };
+            if (o.TryGetValue("color", out var c))
+            {
+                var list = Arr(c);
+                for (var i = 0; i < 3 && i < list.Count; ++i)
+                {
+                    var v = Arr(list[i]).Select(x => (float)(double)x).ToArray();
+                    e.color[i] = v.Length >= 4 ? new Vector4(v[0], v[1], v[2], v[3]) : Vector4.zero;
+                }
+            }
+            foreach (var p in Objs(o, "sequences"))
+                e.sequences.Add(ReadParams(p));
+            foreach (var p in Objs(o, "globalSequences"))
+                e.globalSequences.Add(ReadParams(p));
+            return e;
+        }
+
+        static EmitterParams ReadParams(Dictionary<string, object> o) =>
+            new()
+            {
+                rate = ReadKeys(o, "rate"), speed = ReadKeys(o, "speed"), variation = ReadKeys(o, "variation"),
+                latitude = ReadKeys(o, "latitude"), gravity = ReadKeys(o, "gravity"), width = ReadKeys(o, "width"),
+                length = ReadKeys(o, "length"), visible = ReadKeys(o, "visible"),
+            };
+
+        static Vector4[] ReadKeys(Dictionary<string, object> o, string key) =>
+            o.TryGetValue(key, out var k)
+                ? Arr(k).Select(x =>
+                {
+                    var v = Arr(x);
+                    return new Vector4(Key(v, 0), Key(v, 1), Key(v, 2), Key(v, 3));
+                }).ToArray()
+                : Array.Empty<Vector4>();
 
         static Sequence ReadSequence(Dictionary<string, object> o)
         {

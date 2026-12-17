@@ -58,11 +58,40 @@ namespace Wc3Effects
                 2 * Mathf.Atan(Mathf.Tan(0.5f * fovDiagonal / Mathf.Sqrt(aspect * aspect + 1)));
         }
 
+        /// <summary>Live parameters of a PE2 emitter during one sequence; a curve with no keys was not exported.</summary>
+        [Serializable]
+        public class EmitterParams
+        {
+            public AnimationCurve rate = new(), speed = new(), variation = new(), latitude = new(),
+                gravity = new(), width = new(), length = new(), visible = new();
+        }
+
+        [Serializable]
+        public class Emitter
+        {
+            public string name;
+            /// <summary>The emitter's GameObject, as a transform path from the prefab root.</summary>
+            public string path;
+            /// <summary>The VFX template; the emitter has no VisualEffect when it was not found.</summary>
+            public string template;
+            public string blend;
+            public bool modelSpace, squirt, headOn, tailOn, xyQuad, sort, lineEmitter;
+            public int rows, cols, priorityPlane, tier;
+            public float lifeSpan, tailLength, longitude, midTime;
+            public Vector4 color0, color1, color2;
+            public Vector3 size, headLife, headDecay, tailLife, tailDecay;
+            /// <summary>One per <see cref="Wc3EffectData.sequences"/> entry.</summary>
+            public EmitterParams[] sequences = Array.Empty<EmitterParams>();
+            /// <summary>One per <see cref="Wc3EffectData.globalSequences"/> entry, same index.</summary>
+            public EmitterParams[] globalSequences = Array.Empty<EmitterParams>();
+        }
+
         public float unitScale;
         public float gammaBackground;
         public Sequence[] sequences = Array.Empty<Sequence>();
         /// <summary>Each runs on its own clock and loops.</summary>
         public Sequence[] globalSequences = Array.Empty<Sequence>();
+        public Emitter[] emitters = Array.Empty<Emitter>();
         public Layer[] layers = Array.Empty<Layer>();
         public BillboardNode[] billboards = Array.Empty<BillboardNode>();
         public CameraInfo[] cameras = Array.Empty<CameraInfo>();

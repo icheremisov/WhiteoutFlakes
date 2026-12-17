@@ -6,6 +6,7 @@ using UnityEditor;
 using UnityEditor.AssetImporters;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.VFX;
 using Object = UnityEngine.Object;
 
 namespace Wc3Effects.Editor
@@ -15,7 +16,7 @@ namespace Wc3Effects.Editor
     /// same name and the PNGs in <c>textures/</c>: one Renderer per WC3 layer, its materials, the clips.
     /// </summary>
     // Imported after the FBX and the PNGs, which it reads.
-    [ScriptedImporter(2, "wc3fx", 1000)]
+    [ScriptedImporter(3, "wc3fx", 1000)]
     public class Wc3EffectImporter : ScriptedImporter
     {
         // Team colour is baked into the exported PNGs and WC3_REPLACEABLE is never enabled on them, so
@@ -118,6 +119,10 @@ namespace Wc3Effects.Editor
             }
             data.layers = layers.ToArray();
 
+            
+            var emitterBinders = new List<(Wc3EmitterBinder binder, int index)>();
+            data.emitters = BuildEmitters(fx, nodes, textures, root.transform, background, emitterBinders);
+
             data.sequences = fx.sequences
                 .Select((s, i) => MakeSequence(s, $"clip{i}", fx, nodes, renderers, root.transform)).ToArray();
             data.globalSequences = fx.globalSequences
@@ -168,10 +173,133 @@ namespace Wc3Effects.Editor
             so.FindProperty("data").objectReferenceValue = data;
             so.ApplyModifiedPropertiesWithoutUndo();
 
+            foreach (var (binder, index) in emitterBinders)
+            {
+                var bso = new SerializedObject(binder);
+                bso.FindProperty("data").objectReferenceValue = data;
+                bso.FindProperty("index").intValue = index;
+                bso.ApplyModifiedPropertiesWithoutUndo();
+            }
+
             ctx.AddObjectToAsset("data", data);
             ctx.AddObjectToAsset("prefab", root);
             ctx.SetMainObject(root);
         }
+
+        const string TemplateFolder = "Packages/com.icheremisov.wc3-effects/VFX/";
+
+        // One child per PE2 emitter under its node: the template's VisualEffect, its static properties
+        // and a binder. Without the template there is only the data (and a warning).
+        Wc3EffectData.Emitter[] BuildEmitters(Wc3EffectJson fx, Transform[] nodes, Texture2D[] textures,
+            Transform root, float background, List<(Wc3EmitterBinder, int)> binders)
+        {
+            var result = new Wc3EffectData.Emitter[fx.emitters.Count];
+            for (var i = 0; i < fx.emitters.Count; ++i)
+            {
+                var e = fx.emitters[i];
+                var nodeIndex = fx.nodes.FindIndex(n => n.name == e.node);
+                var parent = nodeIndex >= 0 ? nodes[nodeIndex] : null;
+                if (parent == null)
+                {
+                    Warn($"emitter {e.name}: node '{e.node}' is not in the FBX; it hangs from the root");
+                    parent = root;
+                }
+                var go = new GameObject(e.name);
+                var t = go.transform;
+                t.SetParent(parent, false);
+                t.localPosition = e.localT;
+                t.localRotation = e.localR;
+                t.localScale = e.localS;
+
+                var assetPath = TemplateFolder + e.template + ".vfx";
+                ctx.DependsOnSourceAsset(assetPath);
+                var asset = AssetDatabase.LoadAssetAtPath<VisualEffectAsset>(assetPath);
+                if (asset == null)
+                    Warn($"emitter {e.name}: VFX template {assetPath} not found; the emitter has no VisualEffect");
+                else
+                    SetUpEffect(go, asset, e, TextureFor(e.texture, textures, $"emitter {e.name}"), background);
+
+                var binder = go.AddComponent<Wc3EmitterBinder>();
+                binders.Add((binder, i));
+
+                result[i] = new Wc3EffectData.Emitter
+                {
+                    name = e.name,
+                    path = AnimationUtility.CalculateTransformPath(t, root),
+                    template = e.template,
+                    blend = e.blend,
+                    modelSpace = e.modelSpace,
+                    squirt = e.squirt,
+                    headOn = e.headOn,
+                    tailOn = e.tailOn,
+                    xyQuad = e.xyQuad,
+                    sort = e.sort,
+                    lineEmitter = e.lineEmitter,
+                    rows = e.rows,
+                    cols = e.cols,
+                    priorityPlane = e.priorityPlane,
+                    tier = e.tier,
+                    lifeSpan = e.lifeSpan,
+                    tailLength = e.tailLength,
+                    longitude = e.longitude,
+                    midTime = e.midTime,
+                    color0 = e.color[0],
+                    color1 = e.color[1],
+                    color2 = e.color[2],
+                    size = e.size,
+                    headLife = e.headLife,
+                    headDecay = e.headDecay,
+                    tailLife = e.tailLife,
+                    tailDecay = e.tailDecay,
+                    sequences = e.sequences.Select(MakeParams).ToArray(),
+                    globalSequences = e.globalSequences.Select(MakeParams).ToArray(),
+                };
+            }
+            return result;
+        }
+
+        void SetUpEffect(GameObject go, VisualEffectAsset asset, Wc3EffectJson.Emitter e, Texture2D texture,
+            float background)
+        {
+            var vfx = go.AddComponent<VisualEffect>();
+            vfx.visualEffectAsset = asset;
+            // The graph's output reads the texture from this exposed property.
+            if (texture != null)
+                vfx.SetTexture("Wc3Texture", texture);
+            vfx.SetVector2("Wc3FlipBook", new Vector2(e.cols, e.rows));
+            vfx.SetVector4("Wc3Color0", e.color[0]);
+            vfx.SetVector4("Wc3Color1", e.color[1]);
+            vfx.SetVector4("Wc3Color2", e.color[2]);
+            vfx.SetVector3("Wc3Size", e.size);
+            vfx.SetFloat("Wc3MidTime", e.midTime);
+            vfx.SetVector3("Wc3HeadLife", e.headLife);
+            vfx.SetVector3("Wc3HeadDecay", e.headDecay);
+            vfx.SetVector3("Wc3TailLife", e.tailLife);
+            vfx.SetVector3("Wc3TailDecay", e.tailDecay);
+            vfx.SetFloat("Wc3LifeSpan", e.lifeSpan);
+            vfx.SetFloat("Wc3TailLength", e.tailLength);
+            vfx.SetFloat("Wc3Longitude", e.longitude);
+            vfx.SetFloat("Wc3GammaB", background);
+            vfx.SetBool("Wc3HeadOn", e.headOn);
+            vfx.SetBool("Wc3TailOn", e.tailOn);
+            vfx.SetBool("Wc3XYQuad", e.xyQuad);
+            // WC3 births a particle at a random point inside the frame (age = dt * rand).
+            vfx.SetBool("Wc3AgeJitter", true);
+
+            if (go.TryGetComponent<VFXRenderer>(out var renderer))
+                renderer.sortingOrder = e.priorityPlane;
+            else
+                Warn($"emitter {e.name}: no VFXRenderer to carry priorityPlane {e.priorityPlane}");
+        }
+
+        static Wc3EffectData.EmitterParams MakeParams(Wc3EffectJson.EmitterParams p) =>
+            new()
+            {
+                rate = MakeCurve(p.rate, null), speed = MakeCurve(p.speed, null),
+                variation = MakeCurve(p.variation, null), latitude = MakeCurve(p.latitude, null),
+                gravity = MakeCurve(p.gravity, null), width = MakeCurve(p.width, null),
+                length = MakeCurve(p.length, null), visible = MakeCurve(p.visible, null),
+            };
 
         // The transform of each JSON node, found under its parent's so a repeated name resolves.
         Transform[] ResolveNodes(Wc3EffectJson fx, Transform root)
@@ -302,6 +430,15 @@ namespace Wc3Effects.Editor
             return result;
         }
 
+        // Texture i of the export as LoadTextures resolved it (the white stand-in included), for layers and emitters.
+        Texture2D TextureFor(int index, Texture2D[] textures, string what)
+        {
+            if (index >= 0 && index < textures.Length)
+                return textures[index];
+            Warn($"{what}: texture {index} is unknown");
+            return null;
+        }
+
         readonly Dictionary<string, Texture2DArray> flipbooks = new();
 
         // A Texture2DArray of a layer's textureIds, when it switches textures and they all match in size.
@@ -384,10 +521,9 @@ namespace Wc3Effects.Editor
             m.SetFloat(Wc3LayerKeys.GeosetAlpha, layer.geosetAlpha);
             m.SetFloat(Wc3LayerKeys.LayerAlpha, layer.layerAlpha);
 
-            if (layer.texture >= 0 && layer.texture < textures.Length)
-                m.SetTexture(Wc3LayerKeys.MainTex, textures[layer.texture]);
-            else
-                Warn($"{id}: texture {layer.texture} is unknown");
+            var main = TextureFor(layer.texture, textures, id);
+            if (main != null)
+                m.SetTexture(Wc3LayerKeys.MainTex, main);
             if (flipbook != null)
             {
                 m.SetTexture(Wc3LayerKeys.MainTexArray, flipbook);
