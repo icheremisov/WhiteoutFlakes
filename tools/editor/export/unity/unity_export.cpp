@@ -17,6 +17,7 @@
 #include <whiteout/models/fbx/fbx.h>
 #include <whiteout/models/gltf/json.h>
 #include <whiteout/models/wem/fbx_converter.h>
+#include <whiteout/models/wem/materials/surface_flatten.h>
 
 #include <algorithm>
 #include <fstream>
@@ -49,6 +50,33 @@ std::vector<std::string> PreviousTextures(const std::filesystem::path& wc3fx) {
         if (const std::string png = textures.at(i).stringOf("png"); !png.empty())
             files.push_back(png);
     return files;
+}
+
+/// The document the FBX is written from. The converter leaves out a section
+/// hidden at rest or drawn only by the game (team colour, glow, invisible),
+/// but each geoset is a layer renderer in Unity and needs its mesh: hidden
+/// sections show, and those materials are unbound. The `.wc3fx` reads the
+/// source model, so its layers keep the real state.
+wem::Document FbxDocument(const wem::Document& staged, wem::ProfileId profile) {
+    wem::Document doc = staged;
+    for (wem::Model& model : doc.models) {
+        const wem::ProfileMaterialSet* set = model.setFor(profile);
+        const u32 look = set != nullptr ? set->defaultLook : 0;
+        std::vector<bool> drawnByGame(model.materialSlots.size(), false);
+        for (u32 slot = 0; slot < model.materialSlots.size(); ++slot)
+            if (const wem::Material* material = wem::Resolve(model, slot, profile, look)) {
+                const wem::FlatSurface flat = wem::FlattenSurface(doc, *material);
+                drawnByGame[slot] = flat.invisible || flat.gameComposited;
+            }
+        for (wem::Mesh& mesh : model.meshes)
+            for (wem::MeshSection& section : mesh.sections) {
+                section.flags = static_cast<wem::SectionFlags>(static_cast<u32>(section.flags) &
+                                                               ~static_cast<u32>(wem::SectionFlags::Hidden));
+                if (section.materialSlot < drawnByGame.size() && drawnByGame[section.materialSlot])
+                    section.materialSlot = wem::kInvalidIndex;
+            }
+    }
+    return doc;
 }
 
 /// Only a bare `textures/<name>`: a hand-edited `.wc3fx` must not point the
@@ -246,8 +274,9 @@ UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityEx
     write.version = 7400;
     write.triangulate = true;
     write.unitScaleFactor = 1.0;
+    const wem::Document fbxDocument = FbxDocument(*staged.document, staged.profile);
     const wem::FbxConverter converter;
-    wem::Result<wem::FbxExport> converted = converter.toFbx(*staged.document, staged.profile, write);
+    wem::Result<wem::FbxExport> converted = converter.toFbx(fbxDocument, staged.profile, write);
     if (!converted.ok()) {
         result.error = "the FBX conversion refused";
         return result;

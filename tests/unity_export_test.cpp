@@ -641,6 +641,56 @@ TEST_CASE("geoset mesh names exist in the fbx", "[unity]") {
     }
 }
 
+TEST_CASE("geosets drawn only at runtime keep their fbx mesh", "[unity]") {
+    // Geoset 1: team colour and glow alone. Geoset 2: alpha 0 at rest, faded in
+    // during Death. Geoset 3: alpha 0 throughout. Unity needs each mesh.
+    using I = mdx::InterpolationType;
+    mdx::Model model = uf::QuadEffect();
+    for (const u32 replaceable : {1u, 2u}) {
+        mdx::Texture texture;
+        texture.replaceableId = replaceable;
+        model.textures.push_back(texture);
+    }
+    mdx::Material team;
+    for (const u32 t : {1u, 2u}) {
+        mdx::Layer layer;
+        layer.filterMode = t == 1 ? mdx::Layer::FilterMode::Additive : mdx::Layer::FilterMode::AddAlpha;
+        layer.textureId = t;
+        team.layers.push_back(layer);
+    }
+    model.materials.push_back(team);
+    mdx::Geoset teamOnly = model.geosets[0];
+    teamOnly.materialId = 1;
+    model.geosets.push_back(teamOnly);
+    model.geosets.push_back(model.geosets[0]);
+    mdx::GeosetAnimation fade;
+    fade.geosetId = 2;
+    fade.alpha = 0.0f;
+    fade.alphaTracks = uf::FixtureTrack<f32>(I::Linear, {0, 1400, 1700}, {0.0f, 0.0f, 1.0f});
+    model.geosetAnimations.push_back(fade);
+    model.geosets.push_back(model.geosets[0]);
+    mdx::GeosetAnimation hidden;
+    hidden.geosetId = 3;
+    hidden.alpha = 0.0f;
+    model.geosetAnimations.push_back(hidden);
+
+    TempDir temp;
+    ExportedModel(std::move(model), temp.path);
+    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value& geosets = doc.arrayOf("geosets");
+    REQUIRE(geosets.size() == 4);
+    const auto models = FbxModels(ReadFbx(temp.path / "quad.fbx"));
+    for (usize g = 0; g < geosets.size(); ++g) {
+        INFO("geoset " << g);
+        const std::string mesh = geosets.at(g).stringOf("mesh");
+        CHECK(std::any_of(models.begin(), models.end(),
+                          [&](const auto& m) { return m.first == mesh && m.second == "Mesh"; }));
+    }
+    const std::string report = ReadText(temp.path / "report.txt");
+    CHECK(report.find("skipped") == std::string::npos);
+    CHECK(report.find("section") == std::string::npos);
+}
+
 TEST_CASE("billboard flags are carried", "[unity]") {
     TempDir temp;
     mdx::Model model = uf::HierarchyEffect();
