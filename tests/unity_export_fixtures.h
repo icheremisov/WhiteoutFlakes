@@ -112,4 +112,36 @@ inline mdx::Model QuadEffect(int textureCount = 1) {
     return model;
 }
 
+/// QuadEffect with the root bone sliding 10 units along x over Stand.
+inline mdx::Model AnimatedQuadEffect() {
+    mdx::Model model = QuadEffect();
+    mdx::Track<Vector3f>& track = model.bones[0].node.translationTracks;
+    track.isUsed = true;
+    track.interpolationType = mdx::InterpolationType::Linear;
+    track.keyCount = 2;
+    track.timestamps = {333, 1333};
+    track.keys_data = {Vector3f{0, 0, 0}, Vector3f{10, 0, 0}};
+    return model;
+}
+
+/// QuadEffect plus one PE2 and one ribbon node, which stage 1 does not export.
+inline mdx::Model QuadEffectWithEmitters() {
+    mdx::Model model = QuadEffect();
+    mdx::ParticleEmitter2 pe2;
+    pe2.node.name = "Sparks";
+    pe2.node.objectId = 1;
+    pe2.node.parentId = 0;
+    pe2.node.type = mdx::Node::NodeType::ParticleEmitter2;
+    model.particleEmitters2.push_back(pe2);
+    mdx::RibbonEmitter ribbon;
+    ribbon.node.name = "Trail";
+    ribbon.node.objectId = 2;
+    ribbon.node.parentId = 0;
+    ribbon.node.type = mdx::Node::NodeType::RibbonEmitter;
+    model.ribbonEmitters.push_back(ribbon);
+    model.pivotPoints.push_back(Vector3f{0, 0, 0});
+    model.pivotPoints.push_back(Vector3f{0, 0, 0});
+    return model;
+}
+
 } // namespace unity_fixtures

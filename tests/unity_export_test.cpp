@@ -203,3 +203,33 @@ TEST_CASE("fbx uv orientation is recorded", "[unity]") {
     CHECK(ReadJson(temp.path / "quad.wc3fx").boolOf("uvFlipV") == flipped);
     CHECK(flipped);
 }
+
+TEST_CASE("animated tracks stay out of the fbx", "[unity]") {
+    TempDir temp;
+    Exported e(uf::AnimatedQuadEffect());
+    e.provider.files["Textures\\Quad.blp"] = uf::SolidPng();
+    REQUIRE(Export(e, temp.path).ok);
+    const fbx::File file = ReadFbx(temp.path / "quad.fbx");
+    const fbx::Node* objects = file.find("Objects");
+    REQUIRE(objects != nullptr);
+    for (const fbx::Node& object : objects->children) {
+        CHECK(object.name != "AnimationStack");
+        CHECK(object.name != "AnimationLayer");
+        CHECK(object.name != "AnimationCurve");
+        CHECK(object.name != "AnimationCurveNode");
+    }
+}
+
+TEST_CASE("emitters are listed as not exported", "[unity]") {
+    TempDir temp;
+    Exported e(uf::QuadEffectWithEmitters());
+    e.provider.files["Textures\\Quad.blp"] = uf::SolidPng();
+    const UnityExportResult result = Export(e, temp.path);
+    REQUIRE(result.ok);
+    const auto has = [&](const std::string& line) {
+        return std::find(result.report.begin(), result.report.end(), line) != result.report.end();
+    };
+    CHECK(has("node PE2 Sparks: not exported in stage 1"));
+    CHECK(has("node ribbon Trail: not exported in stage 1"));
+    CHECK(ReadText(temp.path / "report.txt").find("ribbon Trail: not exported in stage 1") != std::string::npos);
+}
