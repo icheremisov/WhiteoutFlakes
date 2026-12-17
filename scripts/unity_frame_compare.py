@@ -3,6 +3,9 @@
 
   unity_frame_compare.py --viewer <dir> --unity <dir> --out <report.html> [--min-psnr dB]
 
+A regression gate for the CompareEffect fixture, not a general comparison tool: its thresholds
+and the quad mask are calibrated on that one effect.
+
 Frames pair by the trailing number of the file name. Exit code 1 when a gate fails or the
 frame sets differ. Needs numpy and Pillow.
 
@@ -38,6 +41,8 @@ from PIL import Image
 #   quad PSNR >= 19.5 dB          (min 20.96, 1.5 dB: thin)
 #   quad mean error <= 19         (max 17.42, 1.6 steps: thin)
 #   quad p99.9 error <= 48        (max 45, 3 steps: thin; report bound 47.23)
+# Blind spot: the 0.6 fade of the quad is not in the calibration frames, so a regression that only
+# shows at that alpha passes these gates.
 # The inner margins are thin by nature (the emulation error is large and content dependent); the
 # outside gate and the structure checks (--expect-runs, non-empty mask) carry the geometry.
 DEFAULT_MIN_PSNR = 33.0
