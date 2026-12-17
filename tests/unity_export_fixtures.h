@@ -220,8 +220,10 @@ inline Quaternion AxisAngle(Vector3f axis, f32 degrees) {
 ///   3 Finger under Hand, Linear rotation (a rotation under a non-uniform scale)
 ///   4 Free   under Arm, DontInheritRotation, Hermite translation keyed off the window edges
 ///   5 Spin   under Base, Linear rotation and Hermite translation on global sequence 0 (1200 ms)
+///   6 Twist  under Base, Hermite (Squad) rotation; 7 TwistTip under it, 117 units out
+///   8 Swing  under Base, Linear rotation in slerp spans (neighbour dot < 0.9); 9 SwingTip, 114 units out
 /// Birth 0-1000 (non-looping, rarity 0.25, moveSpeed 150) and Stand 1000-3000
-/// (looping, moveSpeed 270). Neighbouring rotation keys stay within 51 degrees,
+/// (looping, moveSpeed 270). Neighbouring rotation keys of 1, 3 and 5 stay within 51 degrees,
 /// where Warcraft III and Unity both nlerp, and spans are 100 ms or longer.
 inline mdx::Model AnimatedEffect() {
     using I = mdx::InterpolationType;
@@ -308,8 +310,37 @@ inline mdx::Model AnimatedEffect() {
     spin.node.translationTracks.globalSequenceId = 0;
     model.helpers.push_back(spin);
 
-    model.pivotPoints = {Vector3f{10, 0, 5}, Vector3f{14, 20, -3}, Vector3f{12, 26, 30},
-                         Vector3f{12, 30, 38}, Vector3f{20, 10, 0}, Vector3f{0, 0, 20}};
+    // A Squad rotation and slerp spans, each with a child ~115 units out: what
+    // the rotation reduction must hold to the children's position tolerance.
+    mdx::Helper twist;
+    node(twist, "Twist", 6, 0, mdx::Node::NodeFlag::None, mdx::Node::NodeType::Helper);
+    twist.node.rotationTracks = FixtureTrack<Quaternion>(
+        I::Hermite, {0, 500, 1000, 1800, 3000},
+        {Quaternion{0, 0, 0, 1}, AxisAngle({1, 0, 0}, 40), AxisAngle({0, 1, 0}, -35), AxisAngle({1, 1, 1}, 30),
+         Quaternion{0, 0, 0, 1}},
+        {AxisAngle({0, 0, 1}, -8), AxisAngle({1, 0, 0}, 30), AxisAngle({0, 1, 0}, -25), AxisAngle({1, 1, 1}, 20),
+         AxisAngle({0, 0, 1}, 8)},
+        {AxisAngle({0, 0, 1}, 8), AxisAngle({1, 0, 0}, 50), AxisAngle({0, 1, 0}, -45), AxisAngle({1, 1, 1}, 40),
+         AxisAngle({0, 0, 1}, -8)});
+    model.helpers.push_back(twist);
+    mdx::Helper twistTip;
+    node(twistTip, "TwistTip", 7, 6, mdx::Node::NodeFlag::None, mdx::Node::NodeType::Helper);
+    model.helpers.push_back(twistTip);
+
+    mdx::Helper swing;
+    node(swing, "Swing", 8, 0, mdx::Node::NodeFlag::None, mdx::Node::NodeType::Helper);
+    swing.node.rotationTracks = FixtureTrack<Quaternion>(
+        I::Linear, {0, 400, 1000, 1600, 2400, 3000},
+        {Quaternion{0, 0, 0, 1}, AxisAngle({0, 0, 1}, 110), AxisAngle({1, 0, 0}, -90), AxisAngle({0, 1, 1}, 100),
+         AxisAngle({1, 1, 0}, -70), Quaternion{0, 0, 0, 1}});
+    model.helpers.push_back(swing);
+    mdx::Helper swingTip;
+    node(swingTip, "SwingTip", 9, 8, mdx::Node::NodeFlag::None, mdx::Node::NodeType::Helper);
+    model.helpers.push_back(swingTip);
+
+    model.pivotPoints = {Vector3f{10, 0, 5},  Vector3f{14, 20, -3}, Vector3f{12, 26, 30}, Vector3f{12, 30, 38},
+                         Vector3f{20, 10, 0}, Vector3f{0, 0, 20},   Vector3f{0, -10, 10}, Vector3f{80, 50, 70},
+                         Vector3f{-10, 5, 0}, Vector3f{-10, 95, 70}};
     return model;
 }
 

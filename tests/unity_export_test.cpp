@@ -1075,7 +1075,7 @@ TEST_CASE("node world transforms match the hierarchy", "[unity]") {
     const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
     const json::Value& nodes = doc.arrayOf("nodes");
     const mdx::Model& model = e.adapter.SourceModel();
-    REQUIRE(nodes.size() == 6);
+    REQUIRE(nodes.size() == 10);
     const json::Value& sequences = doc.arrayOf("sequences");
     const json::Value& globals = doc.arrayOf("globalSequences");
     REQUIRE(sequences.size() == model.sequences.size());
@@ -1174,6 +1174,36 @@ TEST_CASE("node world transforms match the hierarchy", "[unity]") {
                       << firstMiss);
         CHECK(misses == 0);
     }
+}
+
+TEST_CASE("a resampled jump holds between the milliseconds", "[unity]") {
+    // Free (DontInherit, resampled) jumps onto its first translation key at 100 ms of
+    // Birth. Between the samples either side Unity must hold, not swing past both.
+    TempDir temp;
+    ExportedModel(uf::AnimatedEffect(), temp.path);
+    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const ClipCurves birth = ReadClip(doc.arrayOf("sequences").at(0));
+    const f32 before = 0.099f, after = 0.100f;
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<f32> fraction(0.0f, 1.0f);
+    std::vector<f32> times{0.0995f};
+    for (int n = 0; n < 16; ++n)
+        times.push_back(before + (after - before) * fraction(rng));
+    f64 jump = 0;
+    for (int p = 0; p < 3; ++p) {
+        const UnityCurve* c = birth.Find(4, p);
+        REQUIRE(c != nullptr);
+        const f64 a = uf::EvalUnityCurve(*c, before), b = uf::EvalUnityCurve(*c, after);
+        jump = std::max(jump, std::abs(b - a));
+        for (const f32 t : times) {
+            const f64 v = uf::EvalUnityCurve(*c, t);
+            INFO("localPosition " << p << " at " << t << " s: " << v << ", sides " << a << " and " << b);
+            CHECK(v >= std::min(a, b) - 1e-6);
+            CHECK(v <= std::max(a, b) + 1e-6);
+            CHECK(v == a); // a step: the renderer shows the earlier sample until the next millisecond
+        }
+    }
+    REQUIRE(jump > 1e-3); // the fixture still has its jump
 }
 
 TEST_CASE("rotation reduction stays within tolerance", "[unity]") {

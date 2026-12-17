@@ -62,9 +62,10 @@ std::vector<UnityClip> BakeGlobalSequences(const mdx::Model& model, const UnityN
 /// A rotation track over @p window as Unity quaternion components (x, y, z, w):
 /// sampled every `1 / rotationSampleHz` and at its keys, signs kept continuous,
 /// linear tangents, thinned while the nlerp between the keys left stays within
-/// `rotationToleranceDeg` of the track at every millisecond.
+/// `rotationToleranceDeg` of the track at every millisecond, and within what
+/// moves a descendant @p lever metres off by no more than 1e-5 max(1, lever).
 std::array<UnityCurve, 4> BakeRotation(const mdx::Track<Quaternion>& track, SeqWindow window,
-                                       const UnityExportOptions& options);
+                                       const UnityExportOptions& options, f64 lever = 0);
 
 /// `sequences[k]` / `globalSequences[k]` of the `.wc3fx`.
 ::whiteout::models::gltf::json::Value ClipToJson(const UnityClip& clip);

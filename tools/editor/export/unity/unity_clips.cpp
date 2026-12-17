@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <limits>
 #include <map>
 #include <optional>
 #include <queue>
@@ -35,6 +36,8 @@ constexpr i32 kNoClock = -2;
 /// A zero-length clip still needs a length Unity accepts: one 60 Hz frame.
 constexpr f32 kZeroLength = 1.0f / 60.0f;
 constexpr f64 kPi = 3.14159265358979323846;
+/// Unity's constant tangent: the key's value holds until the next key.
+constexpr f32 kStep = std::numeric_limits<f32>::infinity();
 
 /// The clip being baked, in track time.
 struct ClipWindow {
@@ -110,21 +113,42 @@ struct LinearSpan {
 
 /// Unity's curve through keys at samples a and b, with each key's slopes taken
 /// from the samples on its side (second order), so a smooth stretch takes few
-/// keys and a corner at a key stays sharp.
+/// keys and a corner at a key stays sharp. A step (`steps[b]`, b = a + 1) holds
+/// a's value, as the renderer does until b, and no slope reaches across one.
 template <usize N>
 struct SmoothSpan {
     const Dense<N>& dense;
-    f64 Out(usize k, usize c) const {
-        if (k + 2 < dense.size())
+    const std::vector<bool>& steps;
+    bool Steps(usize k) const {
+        return k < steps.size() && steps[k];
+    }
+    std::optional<f64> After(usize k, usize c) const {
+        if (k + 2 < dense.size() && !Steps(k + 1) && !Steps(k + 2))
             return (-3.0 * dense[k][c] + 4.0 * dense[k + 1][c] - dense[k + 2][c]) / 0.002;
-        return k + 1 < dense.size() ? (static_cast<f64>(dense[k + 1][c]) - dense[k][c]) / 0.001 : In(k, c);
+        if (k + 1 < dense.size() && !Steps(k + 1))
+            return (static_cast<f64>(dense[k + 1][c]) - dense[k][c]) / 0.001;
+        return std::nullopt;
+    }
+    std::optional<f64> Before(usize k, usize c) const {
+        if (k >= 2 && !Steps(k) && !Steps(k - 1))
+            return (3.0 * dense[k][c] - 4.0 * dense[k - 1][c] + dense[k - 2][c]) / 0.002;
+        if (k >= 1 && !Steps(k))
+            return (static_cast<f64>(dense[k][c]) - dense[k - 1][c]) / 0.001;
+        return std::nullopt;
+    }
+    f64 Out(usize k, usize c) const {
+        return After(k, c).value_or(Before(k, c).value_or(0.0));
     }
     f64 In(usize k, usize c) const {
-        if (k >= 2)
-            return (3.0 * dense[k][c] - 4.0 * dense[k - 1][c] + dense[k - 2][c]) / 0.002;
-        return k >= 1 ? (static_cast<f64>(dense[k][c]) - dense[k - 1][c]) / 0.001 : Out(k, c);
+        return Before(k, c).value_or(After(k, c).value_or(0.0));
     }
     std::array<f64, N> operator()(usize a, usize b, usize k) const {
+        if (b == a + 1 && Steps(b)) {
+            std::array<f64, N> held;
+            for (usize c = 0; c < N; ++c)
+                held[c] = dense[a][c];
+            return held;
+        }
         const f64 dt = static_cast<f64>(b - a) / 1000.0;
         const f64 s = static_cast<f64>(k - a) / static_cast<f64>(b - a);
         const f64 s2 = s * s, s3 = s2 * s;
@@ -273,16 +297,17 @@ std::array<UnityCurve, N> LinearCurves(const Dense<N>& dense, const std::vector<
     return curves;
 }
 
-/// The keys @p keys picks with the slopes SmoothSpan measured them with.
+/// The keys @p keys picks with the slopes SmoothSpan measured them with, a step
+/// as constant tangents.
 template <usize N>
-std::array<UnityCurve, N> SmoothCurves(const Dense<N>& dense, const std::vector<usize>& keys) {
-    const SmoothSpan<N> span{dense};
+std::array<UnityCurve, N> SmoothCurves(const SmoothSpan<N>& span, const std::vector<usize>& keys) {
     std::array<UnityCurve, N> curves;
     for (usize c = 0; c < N; ++c)
         for (const usize k : keys) {
             const bool single = keys.size() == 1;
-            curves[c].push_back({KeySeconds(k), dense[k][c], single ? 0.0f : static_cast<f32>(span.In(k, c)),
-                                 single ? 0.0f : static_cast<f32>(span.Out(k, c))});
+            const f32 in = single ? 0.0f : span.Steps(k) ? kStep : static_cast<f32>(span.In(k, c));
+            const f32 out = single ? 0.0f : span.Steps(k + 1) ? kStep : static_cast<f32>(span.Out(k, c));
+            curves[c].push_back({KeySeconds(k), span.dense[k][c], in, out});
         }
     return curves;
 }
@@ -338,20 +363,87 @@ f64 VectorError(const std::array<f64, 3>& got, const std::array<f32, 3>& want) {
 }
 constexpr f64 kVectorTolerance = 1e-6;
 
-/// The thinning budget: the option's, less 2% for the float evaluation Unity
+/// The thinning budget: the option's, and no more than turns a descendant
+/// @p lever metres off by 1e-5 max(1, lever), so the node's error never moves a
+/// child past the position tolerance; less 2% for the float evaluation Unity
 /// does on what is measured here in double.
-f64 RotationBudget(const UnityExportOptions& options) {
-    return std::max(0.0, static_cast<f64>(options.rotationToleranceDeg)) * 0.98;
+f64 RotationBudget(const UnityExportOptions& options, f64 lever) {
+    f64 deg = std::max(0.0, static_cast<f64>(options.rotationToleranceDeg));
+    if (lever > 0)
+        deg = std::min(deg, 1e-5 * std::max(1.0, lever) / lever * 180.0 / kPi);
+    return deg * 0.98;
 }
 
-std::array<UnityCurve, 4> ReduceRotation(Dense<4>& dense, const KeyPlan& plan, const UnityExportOptions& options) {
+std::array<UnityCurve, 4> ReduceRotation(Dense<4>& dense, const KeyPlan& plan, const UnityExportOptions& options,
+                                         f64 lever) {
     AlignSigns(dense);
     return LinearCurves<4>(
-        dense, Reduce<4>(dense, plan, RotationError, LinearSpan<4>{dense}, RotationBudget(options)));
+        dense, Reduce<4>(dense, plan, RotationError, LinearSpan<4>{dense}, RotationBudget(options, lever)));
+}
+
+/// Where the samples step: a millisecond that changes the group past the
+/// tolerance and over four times what either neighbour does, as when the world
+/// snaps onto a track's first key. `steps[k]` is the step from k - 1 to k.
+std::vector<bool> FindSteps(const Dense<3>& dense) {
+    const auto change = [&](usize k) {
+        return VectorError({dense[k - 1][0], dense[k - 1][1], dense[k - 1][2]}, dense[k]);
+    };
+    std::vector<bool> steps(dense.size(), false);
+    for (usize k = 1; k < dense.size(); ++k) {
+        const f64 jump = change(k);
+        if (jump <= kVectorTolerance)
+            continue;
+        f64 around = 0;
+        if (k >= 2)
+            around = std::max(around, change(k - 1));
+        if (k + 1 < dense.size())
+            around = std::max(around, change(k + 1));
+        steps[k] = jump > 4.0 * around;
+    }
+    return steps;
 }
 
 std::array<UnityCurve, 3> ReduceVector(const Dense<3>& dense, const KeyPlan& plan) {
-    return SmoothCurves<3>(dense, Reduce<3>(dense, plan, VectorError, SmoothSpan<3>{dense}, kVectorTolerance));
+    // A step keeps both its samples, so no span reaches across it.
+    const std::vector<bool> steps = FindSteps(dense);
+    std::map<usize, bool> keys;
+    for (usize i = 0; i < plan.offsets.size(); ++i)
+        keys[plan.offsets[i]] = plan.pinned[i];
+    for (usize k = 1; k < steps.size(); ++k)
+        if (steps[k])
+            keys[k - 1] = keys[k] = true;
+    KeyPlan stepped;
+    for (const auto& [offset, pinned] : keys) {
+        stepped.offsets.push_back(offset);
+        stepped.pinned.push_back(pinned);
+    }
+    const SmoothSpan<3> span{dense, steps};
+    return SmoothCurves<3>(span, Reduce<3>(dense, stepped, VectorError, span, kVectorTolerance));
+}
+
+/// The most a vector track plays, by @p measure: a Hermite span strays at most
+/// 4/27 (|out| + |in|) past its keys and a Bezier one stays within its control
+/// points, so a key's value plus both its tangents bounds either.
+template <typename Measure>
+f64 TrackBound(const mdx::Track<Vector3f>* track, Vector3f def, const Measure& measure) {
+    f64 most = measure(def);
+    if (!track || !track->isUsed)
+        return most;
+    if (mdx::isSmoothInterpolation(track->interpolationType))
+        for (const auto& k : track->tangentKeys())
+            most = std::max(most, measure(k.value) + measure(k.inTan) + measure(k.outTan));
+    else
+        for (const Vector3f& v : track->keys())
+            most = std::max(most, measure(v));
+    return most;
+}
+
+f64 Length(Vector3f v) {
+    return std::sqrt(static_cast<f64>(v.x) * v.x + static_cast<f64>(v.y) * v.y + static_cast<f64>(v.z) * v.z);
+}
+f64 Largest(Vector3f v) {
+    return std::max({std::abs(static_cast<f64>(v.x)), std::abs(static_cast<f64>(v.y)),
+                     std::abs(static_cast<f64>(v.z))});
 }
 
 const char* const kPositionProps[3] = {"localPosition.x", "localPosition.y", "localPosition.z"};
@@ -400,6 +492,7 @@ public:
                 mixed_[i] = clocks.size() > 1;
             }
         }
+        BoundLevers();
     }
 
     bool Mixed(usize node) const {
@@ -437,7 +530,7 @@ public:
                 curves.r = clip.zero ? Constant<4>(Arr(ToUnityRotation(io::EvaluateTrackQuat(
                                            *n.rotation, clip.zeroAt.time, clip.zeroAt.start, clip.zeroAt.end,
                                            Quaternion{0, 0, 0, 1}))))
-                                     : BakeRotation(*n.rotation, clip.window, options_);
+                                     : BakeRotation(*n.rotation, clip.window, options_, lever_[i]);
             if (!curves.t[0].empty() || !curves.r[0].empty() || !curves.s[0].empty())
                 baked[i] = std::move(curves);
         }
@@ -460,6 +553,103 @@ private:
         return BakeVector(track, clip.window, def, map);
     }
 
+    /// The renderer's world at @p ms of a clip on @p clock.
+    void EvaluateClock(i32 clock, SeqWindow window, i32 ms, std::vector<Matrix44f>& bones,
+                       std::vector<Matrix44f>& all) {
+        if (clock == kSequenceClock)
+            // A chain that mixes the sequence's clock with a global one holds the latter at 0.
+            hierarchy_.Evaluate(ms, window.startMs, window.endMs, model_.globalSequences, bones, all, nullptr, 0);
+        else
+            hierarchy_.Evaluate(0, 0, 0, model_.globalSequences, bones, all, nullptr, ms, false, {}, {}, true);
+    }
+
+    /// A resampled node's Unity local: what is left of its world once the Unity
+    /// parent's is taken off.
+    UnityTrs ResampledLocal(usize node, const std::vector<Matrix44f>& all) const {
+        const auto& hnodes = hierarchy_.Nodes();
+        const usize h = static_cast<usize>(index_[node]);
+        Matrix44f local = io::FrameFromSkin(all[h], hnodes[h].pivot);
+        if (const i32 tp = table_.nodes[node].parent; tp >= 0 && index_[static_cast<usize>(tp)] >= 0) {
+            const usize p = static_cast<usize>(index_[static_cast<usize>(tp)]);
+            local = local * Matrix44f::inverse(io::FrameFromSkin(all[p], hnodes[p].pivot));
+        }
+        return DecomposeToUnity(space_, local);
+    }
+
+    /// lever_[i]: how far, in Unity metres, any descendant of node i sits from it,
+    /// so the rotation budget keeps them in place. A rotation off by θ moves a
+    /// descendant by at most θ |ancestors' linear| s_i E_i, where s is a node's
+    /// largest scale and E_i = max over children c of (|t_c| + s_c E_c), |t_c| the
+    /// most the child's local position reaches: its bind plus its translation
+    /// track's bound, or for a resampled child the most sampled over its clips.
+    void BoundLevers() {
+        const usize count = table_.nodes.size();
+        const auto& hnodes = hierarchy_.Nodes();
+        std::vector<f64> reach(count), scale(count);
+        for (usize i = 0; i < count; ++i) {
+            reach[i] = Length(table_.nodes[i].bindT);
+            scale[i] = Largest(table_.nodes[i].bindS);
+            if (index_[i] < 0 || resampled_[i])
+                continue;
+            const io::HierarchyNode& n = hnodes[static_cast<usize>(index_[i])];
+            reach[i] += space_.unitScale * TrackBound(n.translation, Vector3f{0, 0, 0}, Length);
+            scale[i] = TrackBound(n.scaling, Vector3f{1, 1, 1}, Largest);
+        }
+        BoundResampled(reach, scale);
+
+        const auto parentOf = [&](i32 node) { return table_.nodes[static_cast<usize>(node)].parent; };
+        std::vector<usize> depth(count, 0), order(count);
+        for (usize i = 0; i < count; ++i) {
+            for (i32 p = table_.nodes[i].parent; p >= 0 && depth[i] < count; p = parentOf(p))
+                ++depth[i];
+            order[i] = i;
+        }
+        std::sort(order.begin(), order.end(), [&](usize a, usize b) { return depth[a] > depth[b]; });
+        std::vector<f64> below(count, 0.0); // E_i
+        for (const usize c : order)
+            if (const i32 p = table_.nodes[c].parent; p >= 0)
+                below[static_cast<usize>(p)] = std::max(below[static_cast<usize>(p)], reach[c] + scale[c] * below[c]);
+        lever_.assign(count, 0.0);
+        for (usize i = 0; i < count; ++i) {
+            f64 linear = scale[i];
+            for (i32 p = table_.nodes[i].parent, n = 0; p >= 0 && n < static_cast<i32>(count); p = parentOf(p), ++n)
+                linear *= scale[static_cast<usize>(p)];
+            lever_[i] = linear * below[i];
+        }
+    }
+
+    /// Raises @p reach and @p scale of each resampled node to the most its local
+    /// takes at any millisecond of the clips it is baked in.
+    void BoundResampled(std::vector<f64>& reach, std::vector<f64>& scale) {
+        std::set<i32> clocks;
+        for (usize i = 0; i < table_.nodes.size(); ++i)
+            if (resampled_[i] && index_[i] >= 0) {
+                clocks.insert(diClock_[i]);
+                reach[i] = 0;
+                scale[i] = 0;
+            }
+        std::vector<Matrix44f> bones, all;
+        const auto sample = [&](i32 clock, SeqWindow window) {
+            for (i32 ms = window.startMs; ms <= std::max(window.startMs, window.endMs); ++ms) {
+                EvaluateClock(clock, window, ms, bones, all);
+                for (usize i = 0; i < table_.nodes.size(); ++i)
+                    if (resampled_[i] && index_[i] >= 0 && diClock_[i] == clock) {
+                        const UnityTrs trs = ResampledLocal(i, all);
+                        reach[i] = std::max(reach[i], Length(trs.t));
+                        scale[i] = std::max(scale[i], Largest(trs.s));
+                    }
+            }
+        };
+        if (clocks.count(kSequenceClock))
+            for (const mdx::Sequence& seq : model_.sequences) {
+                const i32 start = static_cast<i32>(seq.intervalStart), end = static_cast<i32>(seq.intervalEnd);
+                sample(kSequenceClock, {start, std::max(start, end)});
+            }
+        for (u32 k = 0; k < model_.globalSequences.size(); ++k)
+            if (clocks.count(static_cast<i32>(k)))
+                sample(static_cast<i32>(k), {0, static_cast<i32>(model_.globalSequences[k])});
+    }
+
     /// The nodes @p nodes, from the renderer's world matrices: Unity has no
     /// DontInherit, so their local is what is left of the world once the Unity
     /// parent's is taken off.
@@ -472,22 +662,9 @@ private:
         std::vector<Dense<3>> s(nodes.size(), Dense<3>(count));
         std::vector<Matrix44f> bones, all;
         for (usize k = 0; k < count; ++k) {
-            const i32 ms = clip.window.startMs + static_cast<i32>(k);
-            if (clip.clock == kSequenceClock)
-                // A chain that mixes the sequence's clock with a global one holds the latter at 0.
-                hierarchy_.Evaluate(ms, clip.window.startMs, clip.window.endMs, model_.globalSequences, bones, all,
-                                    nullptr, 0);
-            else
-                hierarchy_.Evaluate(0, 0, 0, model_.globalSequences, bones, all, nullptr, ms, false, {}, {}, true);
+            EvaluateClock(clip.clock, clip.window, clip.window.startMs + static_cast<i32>(k), bones, all);
             for (usize j = 0; j < nodes.size(); ++j) {
-                const io::HierarchyNode& n = hnodes[static_cast<usize>(index_[nodes[j]])];
-                const Matrix44f frame = io::FrameFromSkin(all[static_cast<usize>(index_[nodes[j]])], n.pivot);
-                Matrix44f local = frame;
-                if (const i32 tp = table_.nodes[nodes[j]].parent; tp >= 0 && index_[static_cast<usize>(tp)] >= 0) {
-                    const usize p = static_cast<usize>(index_[static_cast<usize>(tp)]);
-                    local = frame * Matrix44f::inverse(io::FrameFromSkin(all[p], hnodes[p].pivot));
-                }
-                const UnityTrs trs = DecomposeToUnity(space_, local);
+                const UnityTrs trs = ResampledLocal(nodes[j], all);
                 t[j][k] = Arr(trs.t);
                 r[j][k] = Arr(trs.r);
                 s[j][k] = Arr(trs.s);
@@ -514,7 +691,7 @@ private:
                 }
                 const KeyPlan plan = PlanKeys(w, options_.rotationSampleHz, keyTimes);
                 curves.t = ReduceVector(t[j], plan);
-                curves.r = ReduceRotation(r[j], plan, options_);
+                curves.r = ReduceRotation(r[j], plan, options_, lever_[nodes[j]]);
                 curves.s = ReduceVector(s[j], plan);
             }
             baked[nodes[j]] = std::move(curves);
@@ -531,6 +708,7 @@ private:
     std::vector<i32> diClock_;
     std::vector<bool> mixed_;
     std::vector<bool> resampled_;
+    std::vector<f64> lever_;
     std::map<usize, f32> shear_;
 };
 
@@ -616,7 +794,7 @@ std::vector<UnityClip> BakeGlobalSequences(const mdx::Model& model, const UnityN
 }
 
 std::array<UnityCurve, 4> BakeRotation(const mdx::Track<Quaternion>& track, SeqWindow window,
-                                       const UnityExportOptions& options) {
+                                       const UnityExportOptions& options, f64 lever) {
     const Quaternion identity{0, 0, 0, 1};
     if (window.endMs <= window.startMs)
         return Constant<4>(
@@ -627,7 +805,7 @@ std::array<UnityCurve, 4> BakeRotation(const mdx::Track<Quaternion>& track, SeqW
                                                              window.startMs, window.endMs, identity)));
     std::set<i32> keyTimes;
     AddKeyTimes(&track, window, keyTimes);
-    return ReduceRotation(dense, PlanKeys(window, options.rotationSampleHz, keyTimes), options);
+    return ReduceRotation(dense, PlanKeys(window, options.rotationSampleHz, keyTimes), options, lever);
 }
 
 json::Value ClipToJson(const UnityClip& clip) {
