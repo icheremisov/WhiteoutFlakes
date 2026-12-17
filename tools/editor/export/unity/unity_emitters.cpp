@@ -89,16 +89,62 @@ f32 ParamScale(const Param& p, const UnitySpace& space) {
     return space.unitScale;
 }
 
-/// `visibility > 0` of every emitter at each millisecond of @p w, as a held curve.
-std::vector<UnityCurve> VisibleCurves(const io::MdxModelAdapter& adapter, i32 sequence, SeqWindow w, bool zero,
-                                      usize emitters) {
-    std::vector<UnityCurve> curves(emitters);
-    const i32 end = zero ? w.startMs : w.endMs;
-    for (i32 ms = w.startMs; ms <= end; ++ms) {
-        const ClipRef ref{sequence, ms};
-        const auto states = adapter.Evaluate(PoseRequest::OneClip(ref)).particleStates;
-        const f32 time = static_cast<f32>(ms - w.startMs) / 1000.0f;
-        for (usize i = 0; i < emitters; ++i) {
+constexpr u32 kClipClock = std::numeric_limits<u32>::max();
+
+template <typename T>
+void AddClock(std::vector<u32>& clocks, const mdx::Track<T>& track, const std::vector<u32>& globals) {
+    if (!track.isUsed || track.keyCount == 0)
+        return;
+    const u32 clock = track.globalSequenceId < globals.size() ? track.globalSequenceId : kClipClock;
+    if (std::find(clocks.begin(), clocks.end(), clock) == clocks.end())
+        clocks.push_back(clock);
+}
+
+/// The clocks an emitter's `visibility` runs on: its visibility track's and those of
+/// the geoset alphas gating its bone ancestors (`boneGateGeoset_`, mdx_model_adapter.cpp).
+std::vector<u32> VisibilityClocks(const io::MdxModelAdapter& adapter, const mdx::ParticleEmitter2& pe) {
+    const mdx::Model& model = adapter.SourceModel();
+    std::vector<u32> clocks;
+    AddClock(clocks, pe.visibilityTracks, model.globalSequences);
+    const auto& nodes = adapter.Hierarchy().Nodes();
+    for (i32 n = adapter.Hierarchy().ObjectIdToNodeIndex(static_cast<i32>(pe.node.objectId)); n >= 0;
+         n = nodes[static_cast<usize>(n)].parentIdx) {
+        const io::HierarchyNode& node = nodes[static_cast<usize>(n)];
+        if (node.source != io::HierarchyNode::Source::Bone)
+            continue;
+        const mdx::Bone& bone = model.bones[static_cast<usize>(node.sourceIndex)];
+        if (bone.geosetId == mdx::Bone::MULTIPLE_GEOSETS || bone.geosetAnimationId >= model.geosetAnimations.size())
+            continue;
+        const u32 geoset = model.geosetAnimations[bone.geosetAnimationId].geosetId;
+        if (geoset >= model.geosets.size())
+            continue;
+        // The last animation of the geoset sets its alpha.
+        for (auto ga = model.geosetAnimations.rbegin(); ga != model.geosetAnimations.rend(); ++ga)
+            if (ga->geosetId == geoset) {
+                AddClock(clocks, ga->alphaTracks, model.globalSequences);
+                break;
+            }
+    }
+    return clocks;
+}
+
+/// `visibility > 0` of the @p bake emitters at each millisecond of [from, to], as
+/// held curves; on @p globalClock the global sequences run from 0, as the player runs them.
+std::vector<UnityCurve> VisibleCurves(const io::MdxModelAdapter& adapter, i32 sequence, i32 from, i32 to,
+                                      bool globalClock, const std::vector<bool>& bake) {
+    std::vector<UnityCurve> curves(bake.size());
+    for (i32 ms = from; ms <= to; ++ms) {
+        const ClipRef ref{sequence, globalClock ? 0 : ms};
+        PoseRequest request = PoseRequest::OneClip(ref);
+        if (globalClock) {
+            request.globalTimeMs = ms;
+            request.holdGlobalEnd = true;
+        }
+        const auto states = adapter.Evaluate(request).particleStates;
+        const f32 time = static_cast<f32>(ms - from) / 1000.0f;
+        for (usize i = 0; i < bake.size(); ++i) {
+            if (!bake[i])
+                continue;
             const f32 v = i < states.size() && states[i].visibility > 0.0f ? 1.0f : 0.0f;
             if (curves[i].empty() || curves[i].back().value != v)
                 curves[i].push_back({time, v, kStep, kStep});
@@ -189,6 +235,23 @@ std::vector<UnityEmitter> BuildEmitters(const io::MdxModelAdapter& adapter, cons
         out.push_back(std::move(e));
     }
 
+    // Visibility baked per sequence (any part on the sequence clock, or on more than one
+    // clock) or on its one global sequence; the rest is constant, read once.
+    std::vector<bool> onClip(out.size(), false);
+    std::vector<u32> onGlobal(out.size(), kClipClock);
+    for (usize i = 0; i < out.size(); ++i) {
+        const std::vector<u32> clocks = VisibilityClocks(adapter, model.particleEmitters2[i]);
+        if (clocks.size() == 1 && clocks[0] != kClipClock)
+            onGlobal[i] = clocks[0];
+        else
+            onClip[i] = !clocks.empty();
+        if (clocks.size() > 1)
+            report.Add("emitter", out[i].name,
+                       "visibility runs on more than one clock, approximated on the sequence clock");
+    }
+    const bool anyOnClip = std::find(onClip.begin(), onClip.end(), true) != onClip.end();
+    const std::vector<UnityCurve> held = VisibleCurves(adapter, 0, 0, 0, true, std::vector<bool>(out.size(), true));
+
     // The kept sequences, in `BakeSequences`' order.
     for (u32 q = 0; q < model.sequences.size(); ++q) {
         bool keep = true;
@@ -202,7 +265,9 @@ std::vector<UnityEmitter> BuildEmitters(const io::MdxModelAdapter& adapter, cons
         const bool zero = w.endMs <= w.startMs;
         if (zero)
             w.endMs = w.startMs;
-        std::vector<UnityCurve> visible = VisibleCurves(adapter, static_cast<i32>(q), w, zero, out.size());
+        std::vector<UnityCurve> visible =
+            anyOnClip ? VisibleCurves(adapter, static_cast<i32>(q), w.startMs, w.endMs, false, onClip)
+                      : std::vector<UnityCurve>(out.size());
         for (usize i = 0; i < out.size(); ++i) {
             const mdx::ParticleEmitter2& pe = model.particleEmitters2[i];
             UnityEmitterParamCurves curves;
@@ -223,7 +288,7 @@ std::vector<UnityEmitter> BuildEmitters(const io::MdxModelAdapter& adapter, cons
                     curve = BakeScalar(track, w, 0.0f, scale, stepped);
                 }
             }
-            curves.visible = std::move(visible[i]);
+            curves.visible = onClip[i] ? std::move(visible[i]) : held[i];
             out[i].sequences.push_back(std::move(curves));
         }
     }
@@ -231,6 +296,15 @@ std::vector<UnityEmitter> BuildEmitters(const io::MdxModelAdapter& adapter, cons
     for (u32 k = 0; k < globals.size(); ++k) {
         const SeqWindow w{0, static_cast<i32>(globals[k])};
         const io::TrackTime at = io::GlobalSequenceTime(k, globals, 0, 0, 0, 0);
+        std::vector<bool> bake(out.size());
+        for (usize i = 0; i < out.size(); ++i)
+            bake[i] = onGlobal[i] == k;
+        if (std::find(bake.begin(), bake.end(), true) != bake.end()) {
+            std::vector<UnityCurve> visible = VisibleCurves(adapter, 0, 0, w.endMs, true, bake);
+            for (usize i = 0; i < out.size(); ++i)
+                if (bake[i])
+                    out[i].globalSequences[k].visible = std::move(visible[i]);
+        }
         for (usize i = 0; i < out.size(); ++i) {
             const mdx::ParticleEmitter2& pe = model.particleEmitters2[i];
             for (const Param& p : kParams) {
@@ -264,9 +338,8 @@ u32 ProvisionalTier(const UnityEmitter& emitter) {
     };
     scan(emitter.sequences);
     scan(emitter.globalSequences);
-    // A squirt releases (int)rate particles at once; a stream keeps rate * lifeSpan alive.
-    const f32 live = emitter.squirt ? std::floor(maxRate) : maxRate * emitter.lifeSpan;
-    const f32 need = 1.15f * live;
+    // A stream keeps rate * lifeSpan alive; a squirt adds a burst of (int)rate on top.
+    const f32 need = 1.15f * (maxRate * emitter.lifeSpan + (emitter.squirt ? std::floor(maxRate) : 0.0f));
     for (const u32 tier : {128u, 512u, 2048u})
         if (need <= static_cast<f32>(tier))
             return tier;

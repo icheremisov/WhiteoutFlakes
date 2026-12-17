@@ -62,8 +62,8 @@ std::vector<UnityEmitter> BuildEmitters(const io::MdxModelAdapter& adapter, cons
                                         const UnityExportOptions& options = {});
 
 /// The provisional capacity tier: the smallest of 128 / 512 / 2048 / 8192 that
-/// holds 1.15 times the particles the rate keeps alive (a squirt's burst for a
-/// squirt emitter), 8192 above that.
+/// holds 1.15 times the particles the rate keeps alive plus, for a squirt
+/// emitter, its (int)rate burst; 8192 above that.
 u32 ProvisionalTier(const UnityEmitter& emitter);
 
 /// `PE2_<blend>_<Local|World>_<tier>`.

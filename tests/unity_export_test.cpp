@@ -2220,6 +2220,7 @@ TEST_CASE("unity fixtures are written", "[.fixtures]") {
     fixtures.push_back({"Pe2BlendEffect", uf::Pe2BlendEffect()});
     fixtures.push_back({"Pe2AnimatedEffect", uf::Pe2AnimatedEffect()});
     fixtures.push_back({"Pe2SquirtEffect", uf::Pe2SquirtEffect()});
+    fixtures.push_back({"Pe2GlobalVisibilityEffect", uf::Pe2GlobalVisibilityEffect()});
 
     const textures::Texture gradient = uf::GradientTexture();
     const std::vector<u8> png = textures::png::Writer().write(gradient);
@@ -2756,15 +2757,76 @@ TEST_CASE("provisional tier holds the live particles", "[unity]") {
     e.globalSequences.push_back({});
     e.globalSequences[0].rate = {UnityKey{0, 20000, 0, 0}};
     CHECK(ProvisionalTier(e) == 8192);
-    // A squirt emitter's burst is (int)rate particles.
+    // A squirt emitter adds a burst of (int)rate: 1.15 * (120.9 * 5 + 120) = 833.
     UnityEmitter burst;
     burst.squirt = true;
     burst.lifeSpan = 5.0f;
     burst.sequences.push_back({});
     burst.sequences[0].rate = {UnityKey{0, 120.9f, 0, 0}};
+    CHECK(ProvisionalTier(burst) == 2048);
+    burst.lifeSpan = 0.5f;
     CHECK(ProvisionalTier(burst) == 512);
+    burst.lifeSpan = 5.0f;
     burst.modelSpace = true;
     burst.blend = "Additive";
     burst.tier = ProvisionalTier(burst);
-    CHECK(EmitterTemplate(burst) == "PE2_Additive_Local_512");
+    CHECK(EmitterTemplate(burst) == "PE2_Additive_Local_2048");
+}
+
+TEST_CASE("visibility on a global sequence runs on its clock", "[unity]") {
+    TempDir temp;
+    const mdx::Model model = uf::Pe2GlobalVisibilityEffect();
+    // Stand starts at 333: on the clip clock the global sequences would start mid-loop.
+    REQUIRE(model.sequences[1].intervalStart % model.globalSequences[0] != 0);
+    REQUIRE(model.sequences[1].intervalStart % model.globalSequences[1] != 0);
+    const Pe2Export x = ExportPe2(model, temp.path);
+    const json::Value& emitters = x.doc.arrayOf("emitters");
+    REQUIRE(emitters.size() == 3);
+    io::MdxModelAdapter adapter{uf::Pe2GlobalVisibilityEffect()};
+    // Blink's visibility track is on global sequence 0; Flicker's gate is on 1.
+    const std::pair<usize, u32> onGlobal[] = {{0, 0}, {1, 1}};
+    for (const auto& [i, k] : onGlobal) {
+        INFO(emitters.at(i).stringOf("name"));
+        const json::Value& globals = emitters.at(i).arrayOf("globalSequences");
+        REQUIRE(globals.size() == 2);
+        CHECK_FALSE(ParamCurve(globals.at(1 - k), "visible").has_value());
+        const std::optional<UnityCurve> visible = ParamCurve(globals.at(k), "visible");
+        REQUIRE(visible.has_value());
+        CHECK(visible->size() > 1);
+        const i32 dur = static_cast<i32>(model.globalSequences[k]);
+        std::vector<i32> times;
+        for (i32 ms = 0; ms <= dur; ++ms)
+            times.push_back(ms);
+        CheckCurve(*visible, SeqWindow{0, dur}, times,
+                   [&](i32 ms) {
+                       ClipRef ref{0, 0};
+                       PoseRequest request = PoseRequest::OneClip(ref);
+                       request.globalTimeMs = ms;
+                       request.holdGlobalEnd = true;
+                       return adapter.Evaluate(request).particleStates[i].visibility > 0.0f ? 1.0f : 0.0f;
+                   },
+                   [](f32) { return 0.0f; });
+        // Each sequence holds the global sequence's start.
+        for (usize q = 0; q < model.sequences.size(); ++q) {
+            const std::optional<UnityCurve> held = ParamCurve(emitters.at(i).arrayOf("sequences").at(q), "visible");
+            REQUIRE(held.has_value());
+            CHECK(held->size() == 1);
+            CHECK(held->front().value == 1.0f);
+        }
+    }
+
+    // Mixed: its visibility on global sequence 0, its gate on 1; baked per sequence and reported.
+    const json::Value& mixed = emitters.at(2);
+    CHECK_FALSE(ParamCurve(mixed.arrayOf("globalSequences").at(0), "visible").has_value());
+    CHECK_FALSE(ParamCurve(mixed.arrayOf("globalSequences").at(1), "visible").has_value());
+    const std::optional<UnityCurve> stand = ParamCurve(mixed.arrayOf("sequences").at(1), "visible");
+    REQUIRE(stand.has_value());
+    CHECK(stand->size() > 1);
+    std::vector<std::string> lines;
+    for (const std::string& line : x.report)
+        if (line.find("clock") != std::string::npos)
+            lines.push_back(line);
+    CHECK(lines ==
+          std::vector<std::string>{
+              "emitter Mixed: visibility runs on more than one clock, approximated on the sequence clock"});
 }

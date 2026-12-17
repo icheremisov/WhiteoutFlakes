@@ -692,4 +692,43 @@ inline mdx::Model Pe2SquirtEffect() {
     return model;
 }
 
+/// QuadEffect with two global sequences (700, 450) that Stand's start (333) lands
+/// mid-loop in. Blink's visibility is keyed on global sequence 0; Flicker hangs off
+/// bone Pulse, whose geoset 0 alpha is keyed on global sequence 1; Mixed has both.
+inline mdx::Model Pe2GlobalVisibilityEffect() {
+    using I = mdx::InterpolationType;
+    mdx::Model model = QuadEffect();
+    model.globalSequences = {700, 450};
+
+    mdx::Bone pulse;
+    pulse.node.name = "Pulse";
+    pulse.node.objectId = 1;
+    pulse.node.parentId = 0;
+    pulse.node.type = mdx::Node::NodeType::Bone;
+    pulse.geosetId = 0;
+    pulse.geosetAnimationId = 0;
+    model.bones.push_back(pulse);
+
+    mdx::GeosetAnimation ga;
+    ga.geosetId = 0;
+    ga.alphaTracks = FixtureTrack<f32>(I::None, {0, 200, 300}, {1.0f, 0.0f, 1.0f});
+    ga.alphaTracks.globalSequenceId = 1;
+    model.geosetAnimations.push_back(ga);
+
+    mdx::ParticleEmitter2 blink = FixturePe2("Blink", 2, 0);
+    blink.visibilityTracks = FixtureTrack<f32>(I::None, {0, 250, 500}, {1, 0, 1});
+    blink.visibilityTracks.globalSequenceId = 0;
+    model.particleEmitters2.push_back(blink);
+
+    model.particleEmitters2.push_back(FixturePe2("Flicker", 3, 1));
+
+    mdx::ParticleEmitter2 mixed = FixturePe2("Mixed", 4, 1);
+    mixed.visibilityTracks = blink.visibilityTracks;
+    model.particleEmitters2.push_back(mixed);
+
+    model.pivotPoints = {Vector3f{0, 0, 0}, Vector3f{10, 0, 5}, Vector3f{0, 0, 10}, Vector3f{10, 5, 10},
+                         Vector3f{-10, 5, 10}};
+    return model;
+}
+
 } // namespace unity_fixtures
