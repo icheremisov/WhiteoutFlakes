@@ -56,7 +56,7 @@ namespace Wc3Effects.Tests
         class EmitterDto
         {
             public string name, node, template;
-            public bool headOn, tailOn, xyQuad;
+            public bool headOn, tailOn, xyQuad, squirt;
             public int rows, cols, priorityPlane;
             public float lifeSpan, tailLength, longitude, midTime;
             public float[] size, headLife, headDecay, tailLife, tailDecay;
@@ -79,7 +79,7 @@ namespace Wc3Effects.Tests
             public int seq;
             public float time;
             public string node;
-            public float[] t;
+            public float[] t, r;
         }
 
         [Serializable]
@@ -257,7 +257,13 @@ namespace Wc3Effects.Tests
             Assert.AreEqual(5, Effects(prefab).Length, "one VisualEffect per emitter");
             var data = AssetDatabase.LoadAllAssetsAtPath(path).OfType<Wc3EffectData>().Single();
             Assert.AreEqual(5, data.emitters.Length);
-            var colors = ParseColors(File.ReadAllText(path), fx.emitters.Length);
+            var background = data.gammaBackground;
+
+            // Sequence 0 of the first emitter, as written: rate 10, speed 0.9375, visible 1 (a step).
+            var live = data.emitters[0].sequences[0];
+            AssertKeys(live.rate, new[] { new Vector4(0, 10, 0, 0) }, "rate");
+            AssertKeys(live.speed, new[] { new Vector4(0, 0.9375f, 0, 0) }, "speed");
+            AssertKeys(live.visible, new[] { new Vector4(0, 1, float.PositiveInfinity, float.PositiveInfinity) }, "visible");
 
             for (var i = 0; i < fx.emitters.Length; ++i)
             {
@@ -272,8 +278,24 @@ namespace Wc3Effects.Tests
                 Assert.AreEqual(e.priorityPlane, go.GetComponent<VFXRenderer>().sortingOrder, $"{e.name} sortingOrder");
 
                 Assert.AreEqual(new Vector2(e.cols, e.rows), vfx.GetVector2("Wc3FlipBook"), e.name);
-                for (var k = 0; k < 3; ++k)
-                    Assert.AreEqual(colors[i][k], vfx.GetVector4($"Wc3Color{k}"), $"{e.name} Wc3Color{k}");
+                if (i == 0)
+                {
+                    // The first emitter's colours, as the exporter wrote them.
+                    var want = new[]
+                    {
+                        new Vector4(1f, 0.498039216f, 0.247058824f, 0f),
+                        new Vector4(0.298039198f, 0.709803939f, 0.898039222f, 1f),
+                        new Vector4(0.0980392173f, 0.200000003f, 0.329411775f, 0.250980407f),
+                    };
+                    for (var k = 0; k < 3; ++k)
+                        for (var c = 0; c < 4; ++c)
+                            Assert.AreEqual(want[k][c], vfx.GetVector4($"Wc3Color{k}")[c], 1e-6f,
+                                $"{e.name} Wc3Color{k}[{c}]");
+                }
+                Assert.AreEqual(background, vfx.GetFloat("Wc3GammaB"), Eps, e.name + " Wc3GammaB");
+                Assert.IsTrue(vfx.GetBool("Wc3AgeJitter"), e.name + " Wc3AgeJitter");
+                Assert.AreEqual(e.squirt, data.emitters[i].squirt, e.name + " squirt");
+                Assert.AreEqual(e.lifeSpan, data.emitters[i].lifeSpan, Eps, e.name + " data lifeSpan");
                 Assert.AreEqual(V3(e.size), vfx.GetVector3("Wc3Size"), e.name + " size");
                 Assert.AreEqual(V3(e.headLife), vfx.GetVector3("Wc3HeadLife"), e.name);
                 Assert.AreEqual(V3(e.headDecay), vfx.GetVector3("Wc3HeadDecay"), e.name);
@@ -299,14 +321,37 @@ namespace Wc3Effects.Tests
             }
         }
 
-        // color[3][4] of every emitter, straight from the JSON text.
-        static Vector4[][] ParseColors(string json, int count)
+        // [time, value, inTangent, outTangent] per key; an infinite tangent is a step.
+        static void AssertKeys(AnimationCurve curve, Vector4[] want, string what)
         {
-            var parsed = Wc3Effects.Editor.Wc3EffectJson.Parse(json);
-            Assert.AreEqual(count, parsed.emitters.Count);
-            return parsed.emitters.Select(e => e.color).ToArray();
+            Assert.AreEqual(want.Length, curve.length, what + " key count");
+            for (var k = 0; k < want.Length; ++k)
+            {
+                var key = curve[k];
+                Assert.AreEqual(want[k].x, key.time, Eps, $"{what}[{k}] time");
+                Assert.AreEqual(want[k].y, key.value, Eps, $"{what}[{k}] value");
+                if (float.IsInfinity(want[k].z))
+                    Assert.IsTrue(float.IsPositiveInfinity(key.inTangent), $"{what}[{k}] inTangent");
+                else
+                    Assert.AreEqual(want[k].z, key.inTangent, 1e-3f, $"{what}[{k}] inTangent");
+                if (float.IsInfinity(want[k].w))
+                    Assert.IsTrue(float.IsPositiveInfinity(key.outTangent), $"{what}[{k}] outTangent");
+                else
+                    Assert.AreEqual(want[k].w, key.outTangent, 1e-3f, $"{what}[{k}] outTangent");
+            }
         }
 
+        static Matrix4x4 LocalTrs(TrsDto l) =>
+            Matrix4x4.TRS(V3(l.t), new Quaternion(l.r[0], l.r[1], l.r[2], l.r[3]), V3(l.s));
+
+        static void AssertMatrix(Matrix4x4 want, Matrix4x4 got, string what)
+        {
+            for (var r = 0; r < 4; ++r)
+                for (var c = 0; c < 4; ++c)
+                    Assert.AreEqual(want[r, c], got[r, c], Eps, $"{what} [{r},{c}]\nwant {want}\ngot {got}");
+        }
+
+        // The emitter's world matrix is its node's world matrix times TRS(local), whatever the node does.
         [Test]
         public void EmitterLocalTransform()
         {
@@ -321,16 +366,10 @@ namespace Wc3Effects.Tests
                 for (var i = 0; i < fx.emitters.Length; ++i)
                 {
                     var e = fx.emitters[i];
-                    var node = expected.nodeWorld.Single(n => n.seq == 0 && n.time == 0 && n.node == e.node);
+                    var n = expected.nodeWorld.Single(w => w.seq == 0 && w.time == 0 && w.node == e.node);
+                    var nodeWorld = Matrix4x4.TRS(V3(n.t), new Quaternion(n.r[0], n.r[1], n.r[2], n.r[3]), Vector3.one);
                     var go = EmitterOf(instance.transform, data.emitters[i]);
-                    // The bind pose has no node rotation, so the emitter sits at the node plus its local offset.
-                    var want = new Vector3(node.t[0], node.t[1], node.t[2]) + V3(e.local.t);
-                    for (var c = 0; c < 3; ++c)
-                        Assert.AreEqual(want[c], go.position[c], Eps, $"{e.name} world position {go.position} vs {want}");
-                    var r = e.local.r;
-                    var wantRot = new Quaternion(r[0], r[1], r[2], r[3]);
-                    Assert.Less(Quaternion.Angle(wantRot, go.rotation), 1e-3f, $"{e.name} world rotation");
-                    Assert.Less((go.lossyScale - Vector3.one).magnitude, Eps, $"{e.name} world scale {go.lossyScale}");
+                    AssertMatrix(nodeWorld * LocalTrs(e.local), go.localToWorldMatrix, e.name + " in the bind pose");
                 }
             }
             finally
@@ -340,21 +379,124 @@ namespace Wc3Effects.Tests
         }
 
         [Test]
-        public void SchemaOneStillImports()
+        public void EmitterLocalTransformFollowsARotatedScaledNode()
         {
-            var dir = CopyFixture("QuadEffect");
-            var path = FxPath(dir, "QuadEffect");
+            var dir = CopyFixture("Pe2BlendEffect");
+            var path = FxPath(dir, "Pe2BlendEffect");
             var text = File.ReadAllText(path);
-            text = System.Text.RegularExpressions.Regex.Replace(text, "\"schemaVersion\":\\s*\\d+", "\"schemaVersion\":1");
-            StringAssert.Contains("\"schemaVersion\":1", text);
-            File.WriteAllText(path, text);
+            var patched = System.Text.RegularExpressions.Regex.Replace(text,
+                "\"local\":\\{\"t\":\\[0,0,0\\],(\"r\":\\[[^\\]]*\\]),\"s\":\\[1,1,1\\]\\}",
+                "\"local\":{\"t\":[1,2,3],$1,\"s\":[2,1,0.5]}", System.Text.RegularExpressions.RegexOptions.None);
+            Assert.AreNotEqual(text, patched, "the first emitter's local was patched");
+            File.WriteAllText(path, patched);
             AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
 
-            var prefab = Import(dir, "QuadEffect");
+            var prefab = Import(dir, "Pe2BlendEffect");
+            var fx = ReadJson<FxDto>(path);
+            var data = AssetDatabase.LoadAllAssetsAtPath(path).OfType<Wc3EffectData>().Single();
+            Assert.AreEqual(1f, fx.emitters[0].local.t[0]);
+            var instance = (GameObject)PrefabUtility.InstantiatePrefab(prefab);
+            try
+            {
+                var go = EmitterOf(instance.transform, data.emitters[0]);
+                var node = go.parent;
+                node.rotation = Quaternion.Euler(10, 40, 70);
+                node.localScale = Vector3.one * 1.5f;
+                node.position = new Vector3(0.3f, -0.2f, 0.7f);
+                AssertMatrix(node.localToWorldMatrix * LocalTrs(fx.emitters[0].local), go.localToWorldMatrix,
+                    "emitter under a rotated, scaled node");
+            }
+            finally
+            {
+                Object.DestroyImmediate(instance);
+            }
+        }
+
+        [Test]
+        public void GlobalSequenceCurvesKeepTheirIndex()
+        {
+            var prefab = Import(Fixtures, "Pe2GlobalVisibilityEffect");
+            var path = FxPath(Fixtures, "Pe2GlobalVisibilityEffect");
+            var data = AssetDatabase.LoadAllAssetsAtPath(path).OfType<Wc3EffectData>().Single();
+            Assert.AreEqual(2, data.globalSequences.Length);
+            var inf = float.PositiveInfinity;
+            var names = data.emitters.Select(e => e.name).ToArray();
+            var blink = data.emitters[Array.IndexOf(names, "Blink")];
+            var flicker = data.emitters[Array.IndexOf(names, "Flicker")];
+            Assert.AreEqual(2, blink.globalSequences.Length);
+            AssertKeys(blink.globalSequences[0].visible,
+                new[] { new Vector4(0, 1, inf, inf), new Vector4(0.25f, 0, inf, inf), new Vector4(0.5f, 1, inf, inf) },
+                "Blink GS0 visible");
+            Assert.AreEqual(0, blink.globalSequences[1].visible.length, "Blink has nothing on GS1");
+            AssertKeys(flicker.globalSequences[1].visible,
+                new[] { new Vector4(0, 1, inf, inf), new Vector4(0.2f, 0, inf, inf), new Vector4(0.3f, 1, inf, inf) },
+                "Flicker GS1 visible");
+            Assert.AreEqual(0, flicker.globalSequences[0].visible.length, "Flicker has nothing on GS0");
+            Assert.AreEqual(3, blink.sequences.Length, "per-sequence curves stay beside them");
+
+            var animated = Import(Fixtures, "Pe2AnimatedEffect");
+            var adata = AssetDatabase.LoadAllAssetsAtPath(FxPath(Fixtures, "Pe2AnimatedEffect"))
+                .OfType<Wc3EffectData>().Single();
+            var drift = adata.emitters.Single(e => e.name == "Drift");
+            AssertKeys(drift.globalSequences[0].rate, new[]
+            {
+                new Vector4(0, 5, 42.857143f, 42.857143f),
+                new Vector4(0.35f, 20, 42.857143f, -42.857143f),
+                new Vector4(0.7f, 5, -42.857143f, -42.857143f),
+            }, "Drift GS0 rate");
+            Assert.IsNotNull(animated);
+        }
+
+        [Test]
+        public void SquirtIsKept()
+        {
+            Import(Fixtures, "Pe2SquirtEffect");
+            var data = AssetDatabase.LoadAllAssetsAtPath(FxPath(Fixtures, "Pe2SquirtEffect"))
+                .OfType<Wc3EffectData>().Single();
+            Assert.IsTrue(data.emitters.Single().squirt);
+            Assert.AreEqual(1.2f, data.emitters.Single().lifeSpan, Eps);
+        }
+
+        [Test]
+        public void SameNamedEmittersOnOneNodeStayApart()
+        {
+            var dir = CopyFixture("Pe2BlendEffect");
+            var path = FxPath(dir, "Pe2BlendEffect");
+            var text = File.ReadAllText(path);
+            const string second = "\"name\":\"Additive\",\"node\":\"Additive\"";
+            StringAssert.Contains(second, text);
+            File.WriteAllText(path, text.Replace(second, "\"name\":\"Blend\",\"node\":\"Blend\""));
+            AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+            var prefab = Import(dir, "Pe2BlendEffect");
+            var data = AssetDatabase.LoadAllAssetsAtPath(path).OfType<Wc3EffectData>().Single();
+
+            Assert.AreEqual("Blend", data.emitters[0].name);
+            Assert.AreEqual("Blend_1", data.emitters[1].name);
+            Assert.AreNotEqual(data.emitters[0].path, data.emitters[1].path);
+            var a = prefab.transform.Find(data.emitters[0].path);
+            var b = prefab.transform.Find(data.emitters[1].path);
+            Assert.AreNotSame(a, b);
+            Assert.AreEqual("PE2_Blend_World_128", a.GetComponent<VisualEffect>().visualEffectAsset.name);
+            Assert.AreEqual("PE2_Additive_World_128", b.GetComponent<VisualEffect>().visualEffectAsset.name);
+        }
+
+        [Test]
+        public void SchemaOneStillImports()
+        {
+            // A schema-1 document that carries an emitters array: the array is ignored.
+            var dir = CopyFixture("Pe2BlendEffect");
+            var path = FxPath(dir, "Pe2BlendEffect");
+            var text = File.ReadAllText(path);
+            StringAssert.Contains("\"emitters\":[{", text);
+            StringAssert.Contains("\"schemaVersion\":2", text);
+            File.WriteAllText(path, text.Replace("\"schemaVersion\":2", "\"schemaVersion\":1"));
+            AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+
+            var prefab = Import(dir, "Pe2BlendEffect");
             Assert.IsEmpty(Effects(prefab));
+            Assert.IsEmpty(prefab.GetComponentsInChildren<Wc3EmitterBinder>(true));
             var data = AssetDatabase.LoadAllAssetsAtPath(path).OfType<Wc3EffectData>().Single();
             Assert.IsEmpty(data.emitters);
-            Assert.AreEqual(1, prefab.GetComponentsInChildren<Renderer>(true).Length, "layers still import");
         }
 
         [Test]

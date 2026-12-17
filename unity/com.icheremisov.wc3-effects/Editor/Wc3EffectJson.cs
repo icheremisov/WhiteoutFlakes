@@ -182,8 +182,10 @@ namespace Wc3Effects.Editor
                     geosetColor = color.Length >= 3 ? new Color(color[0], color[1], color[2], 1) : Color.white,
                 });
             }
-            foreach (var o in Objs(root, "emitters"))
-                fx.emitters.Add(ReadEmitter(o));
+            // Emitters arrived with schema 2; an older document that carries the key is not trusted on it.
+            if (fx.schemaVersion >= 2)
+                foreach (var o in Objs(root, "emitters"))
+                    fx.emitters.Add(ReadEmitter(o));
             foreach (var o in Objs(root, "cameras"))
                 fx.cameras.Add(new Camera
                 {
