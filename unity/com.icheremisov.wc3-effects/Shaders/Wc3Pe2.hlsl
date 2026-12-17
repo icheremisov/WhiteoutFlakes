@@ -21,6 +21,7 @@
 // WC3 (x right, y forward, z up) to Unity (x right, y up, z forward), the one axis conversion.
 #ifndef WC3_TO_UNITY_DEFINED
 #define WC3_TO_UNITY_DEFINED
+/// Hidden
 float3 Wc3ToUnity(float3 v)
 {
     return float3(-v.y, v.z, v.x);
@@ -28,6 +29,7 @@ float3 Wc3ToUnity(float3 v)
 #endif
 
 // The span of u (0 up to midTime, 1 after) and its biased fraction.
+/// Hidden
 float Wc3Pe2Span(float mid, float u, out int span)
 {
     float raw;
@@ -91,10 +93,11 @@ float Wc3Pe2Cell(float u, float3 life, float3 decay, float mid)
 #ifndef WC3_PE2_NO_VFX_ATTRIBUTES
 
 // The WC3 birth: a point on the width x length plane, a cone velocity, and a sub-step age.
+// The parameter is named `attributes` because VFXRAND expands to Rand(attributes.seed).
 // VFXRAND is [0,1); the renderer's reals_ draw is [-1,1]. dt is the frame's step: VFX
 // Graph's deltaTime is not documented as visible to a Custom HLSL block, so it comes in.
 // No kinematic offset: the renderer moves a newborn by a full dt in the same step.
-void Wc3Pe2Birth(inout VFXAttributes a, float speed, float variation, float latitude, float longitude,
+void Wc3Pe2Birth(inout VFXAttributes attributes, float speed, float variation, float latitude, float longitude,
                  float width, float length, bool ageJitter, float dt)
 {
     float heightTerm = (VFXRAND * 2.0 - 1.0) * length * 0.5;
@@ -111,18 +114,18 @@ void Wc3Pe2Birth(inout VFXAttributes a, float speed, float variation, float lati
     float vy = vx * sin(rotZ);
     vx = vx * cos(rotZ);
 
-    a.position = Wc3ToUnity(pos);
-    a.velocity = Wc3ToUnity(float3(vx, vy, vz));
-    a.age = ageJitter ? dt * VFXRAND : 0.0;
+    attributes.position = Wc3ToUnity(pos);
+    attributes.velocity = Wc3ToUnity(float3(vx, vy, vz));
+    attributes.age = ageJitter ? dt * VFXRAND : 0.0;
 }
 
 // Semi-implicit Euler with the quadratic position term; WC3 gravity pulls along -Z, which is
 // Unity -Y, in the system's space.
-void Wc3Pe2Integrate(inout VFXAttributes a, float gravity, float dt)
+void Wc3Pe2Integrate(inout VFXAttributes attributes, float gravity, float dt)
 {
     float3 g = float3(0.0, -gravity, 0.0);
-    a.position += a.velocity * dt + 0.5 * g * dt * dt;
-    a.velocity += g * dt;
+    attributes.position += attributes.velocity * dt + 0.5 * g * dt * dt;
+    attributes.velocity += g * dt;
 }
 
 #endif
