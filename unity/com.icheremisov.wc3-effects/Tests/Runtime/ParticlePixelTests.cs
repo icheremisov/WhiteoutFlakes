@@ -58,12 +58,16 @@ namespace Wc3Effects.Tests
             Frame(Size);
         }
 
-        [TearDown]
-        public void TearDown()
+        // A failed assert skips Shoot's own Destroy: its player would draw into the next test.
+        [UnityTearDown]
+        public IEnumerator TearDown()
         {
             Object.Destroy(m_Camera.gameObject);
             Object.Destroy(m_Target);
             Object.Destroy(m_Readback);
+            foreach (var player in Object.FindObjectsByType<Wc3EffectPlayer>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+                Object.Destroy(player.gameObject);
+            yield return null;
         }
 
         static double Lin(double g) => g <= 0.04045 ? g / 12.92 : Math.Pow((g + 0.055) / 1.055, 2.4);

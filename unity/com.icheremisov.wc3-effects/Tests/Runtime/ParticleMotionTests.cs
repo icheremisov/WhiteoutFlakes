@@ -74,8 +74,15 @@ namespace Wc3Effects.Tests
             m_Camera.transform.position = new Vector3(0, 0, -5);
         }
 
-        [TearDown]
-        public void TearDown() => Object.Destroy(m_Camera.gameObject);
+        // A failed assert skips the helper's own Destroy: its player would draw into the next test.
+        [UnityTearDown]
+        public IEnumerator TearDown()
+        {
+            Object.Destroy(m_Camera.gameObject);
+            foreach (var player in Object.FindObjectsByType<Wc3EffectPlayer>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+                Object.Destroy(player.gameObject);
+            yield return null;
+        }
 
         // Waits until the count and the bounds have held for SettledFrames, two readbacks or more, so the bounds
         // are those of the last step and not an older readback's.
