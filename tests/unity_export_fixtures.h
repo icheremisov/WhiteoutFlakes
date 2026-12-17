@@ -73,6 +73,28 @@ inline textures::Texture GradientTexture() {
     return texture;
 }
 
+/// The PE2 flipbook of Pe2PixelEffect.
+inline constexpr const char* kCellsTexture = "Textures\\Cells.blp";
+
+/// A 16x16 opaque 2x2 flipbook of pure colours, row by row from the image top:
+/// red, green, blue, white.
+inline textures::Texture CellsTexture() {
+    constexpr u32 n = 16;
+    static constexpr u8 colours[4][3] = {{255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 255, 255}};
+    textures::Texture texture = textures::Texture::create2D(textures::PixelFormat::RGBA8, n, n, 1);
+    auto bytes = texture.mipData(0);
+    for (u32 y = 0; y < n; ++y)
+        for (u32 x = 0; x < n; ++x) {
+            const u8* c = colours[(y >= n / 2 ? 2 : 0) + (x >= n / 2 ? 1 : 0)];
+            u8* px = &bytes[(y * n + x) * 4];
+            px[0] = c[0];
+            px[1] = c[1];
+            px[2] = c[2];
+            px[3] = 255;
+        }
+    return texture;
+}
+
 /// One quad over one bone, one Blend layer per texture (`Textures\Quad.blp`,
 /// then `Quad2.blp`, ...), and the sequences Birth 0-333, Stand 333-1333 and
 /// Death 1333-2000. The UVs only reach v 0.25 so a flipped V is not its own
@@ -740,6 +762,83 @@ inline mdx::Model Pe2GlobalVisibilityEffect() {
 
     model.pivotPoints = {Vector3f{0, 0, 0}, Vector3f{10, 0, 5}, Vector3f{0, 0, 10}, Vector3f{10, 5, 10},
                          Vector3f{-10, 5, 10}};
+    return model;
+}
+
+/// QuadEffect with six still squirt PE2 (objectIds 1-6 under the root) that each
+/// fire one particle 100 ms into Stand: speed and gravity 0, born on the pivot,
+/// life 1 s, a quad wider than any frame that sees it, the `kCellsTexture`
+/// flipbook. Over the first half of life the head walks cells 0-3 while colour
+/// and alpha fall from white, 255 to (0.8, 0.6, 0.4), 128, which the second half
+/// holds on cell 3. Blend, Additive, Modulate, Mod2X and AlphaKey draw the head
+/// alone at (0, 0, 200), AlphaKey 20 units nearer -x; Tail is Blend's tail alone.
+inline mdx::Model Pe2PixelEffect() {
+    using I = mdx::InterpolationType;
+    mdx::Model model = QuadEffect();
+    mdx::Texture cells;
+    cells.fileName = kCellsTexture;
+    model.textures.push_back(cells);
+    static const char* const names[6] = {"Blend", "Additive", "Modulate", "Mod2X", "AlphaKey", "Tail"};
+    for (u32 i = 0; i < 6; ++i) {
+        mdx::ParticleEmitter2 pe = FixturePe2(names[i], i + 1, 0);
+        pe.filterMode = i == 5 ? 0 : i;
+        pe.headOrTail = i == 5 ? 1 : 0;
+        pe.textureId = 1;
+        pe.squirt = 1;
+        pe.emissionRateTracks = FixtureTrack<f32>(I::None, {333, 433}, {0, 1});
+        pe.speed = 0.0f;
+        pe.variation = 0.0f;
+        pe.latitude = 0.0f;
+        pe.gravity = 0.0f;
+        pe.width = 0.0f;
+        pe.length = 0.0f;
+        pe.lifespan = 1.0f;
+        pe.time = 0.5f;
+        pe.segmentColor = {Vector3f{1.0f, 1.0f, 1.0f}, Vector3f{0.8f, 0.6f, 0.4f}, Vector3f{0.8f, 0.6f, 0.4f}};
+        pe.segmentAlpha = {255, 128, 128};
+        pe.segmentScaling = {200.0f, 200.0f, 200.0f};
+        pe.headInterval = {0, 3, 1};
+        pe.headDecayInterval = {3, 3, 1};
+        pe.tailInterval = {3, 3, 1};
+        pe.tailDecayInterval = {3, 3, 1};
+        model.particleEmitters2.push_back(pe);
+        model.pivotPoints.push_back(Vector3f{i == 4 ? -20.0f : 0.0f, 0.0f, 200.0f});
+    }
+    return model;
+}
+
+/// QuadEffect with bone `Arm` (1) under the root sliding 60 units along y over
+/// Stand, and under it two squirt PE2 that each fire one particle 67 ms into
+/// Stand, straight up at speed 80 under gravity 50, born on the pivot (0, 0, 40)
+/// and living 1.2 s: `Fly` (2) in world space, `Ride` (3) in model space.
+inline mdx::Model Pe2SingleEffect() {
+    using I = mdx::InterpolationType;
+    mdx::Model model = QuadEffect();
+
+    mdx::Bone arm;
+    arm.node.name = "Arm";
+    arm.node.objectId = 1;
+    arm.node.parentId = 0;
+    arm.node.type = mdx::Node::NodeType::Bone;
+    arm.node.translationTracks = FixtureTrack<Vector3f>(I::Linear, {333, 1333}, {{0, 0, 0}, {0, 60, 0}});
+    model.bones.push_back(arm);
+    model.pivotPoints.push_back(Vector3f{0, 0, 40});
+
+    for (u32 i = 0; i < 2; ++i) {
+        mdx::ParticleEmitter2 pe = FixturePe2(i == 0 ? "Fly" : "Ride", 2 + i, 1);
+        if (i == 1)
+            pe.node.flags = mdx::Node::NodeFlag::ModelSpace;
+        pe.squirt = 1;
+        pe.emissionRateTracks = FixtureTrack<f32>(I::None, {333, 400}, {0, 1});
+        pe.speed = 80.0f;
+        pe.variation = 0.0f;
+        pe.latitude = 0.0f;
+        pe.gravity = 50.0f;
+        pe.width = 0.0f;
+        pe.length = 0.0f;
+        model.particleEmitters2.push_back(pe);
+        model.pivotPoints.push_back(Vector3f{0, 0, 40});
+    }
     return model;
 }
 

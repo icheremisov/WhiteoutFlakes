@@ -2228,9 +2228,11 @@ TEST_CASE("unity fixtures are written", "[.fixtures]") {
     fixtures.push_back({"Pe2AnimatedEffect", uf::Pe2AnimatedEffect()});
     fixtures.push_back({"Pe2SquirtEffect", uf::Pe2SquirtEffect()});
     fixtures.push_back({"Pe2GlobalVisibilityEffect", uf::Pe2GlobalVisibilityEffect()});
+    fixtures.push_back({"Pe2PixelEffect", uf::Pe2PixelEffect()});
+    fixtures.push_back({"Pe2SingleEffect", uf::Pe2SingleEffect()});
 
     const textures::Texture gradient = uf::GradientTexture();
-    const std::vector<u8> png = textures::png::Writer().write(gradient);
+    const textures::Texture cells = uf::CellsTexture();
     for (Fixture& fixture : fixtures) {
         INFO(fixture.name);
         const fs::path folder = fs::path(dir) / fixture.name;
@@ -2241,12 +2243,13 @@ TEST_CASE("unity fixtures are written", "[.fixtures]") {
         for (const mdx::Texture& texture : fixture.model.textures) {
             if (texture.replaceableId != 0 || texture.fileName.empty())
                 continue;
-            e.provider.files[texture.fileName] = png;
+            const textures::Texture& image = texture.fileName == uf::kCellsTexture ? cells : gradient;
+            e.provider.files[texture.fileName] = textures::png::Writer().write(image);
             std::string relative = texture.fileName;
             std::replace(relative.begin(), relative.end(), '\\', '/');
             const fs::path blp = folder / io::FsPathFromUtf8(relative);
             fs::create_directories(blp.parent_path());
-            const std::vector<u8> bytes = textures::blp::Writer().write(gradient);
+            const std::vector<u8> bytes = textures::blp::Writer().write(image);
             REQUIRE_FALSE(bytes.empty());
             std::ofstream(blp, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()),
                                                        static_cast<std::streamsize>(bytes.size()));
