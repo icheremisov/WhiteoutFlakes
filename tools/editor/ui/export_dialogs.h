@@ -269,6 +269,7 @@ private:
         f32 scale = 1.0f / 128.0f;
         f32 rotationToleranceDeg = 0.05f;
         i32 teamColor = 0; // the player, 0 = red
+        bool reference = false;
         ClipChoices animations;
     };
     /// The physics rows' counts and saved choices, as each dialog opens.

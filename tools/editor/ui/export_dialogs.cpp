@@ -1878,6 +1878,7 @@ void ExportDialogs::Build() {
             o.rotationToleranceDeg = std::max(o.rotationToleranceDeg, 0.0f);
             ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.0f);
             ImGui::SliderInt(i18n::tr("dialog.unity.team_color"), &o.teamColor, 0, static_cast<i32>(kUnityPlayerColors) - 1, "%d");
+            ImGui::Checkbox(i18n::tr("dialog.unity.reference"), &o.reference);
             ImGui::Separator();
             ImGui::TextDisabled("%s", i18n::tr("dialog.unity.sequences"));
         }); },
@@ -1886,6 +1887,7 @@ void ExportDialogs::Build() {
             options.unitScale = o.scale;
             options.rotationToleranceDeg = o.rotationToleranceDeg;
             options.teamColor = static_cast<u32>(o.teamColor);
+            options.reference = o.reference;
             options.clips = ClipPicksOf(o.animations);
             RunExport("Export Unity", "dialog.export.progress", target, exports.PrepareUnity(target, options));
             return true;

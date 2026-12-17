@@ -1,9 +1,11 @@
 #include "unity_emitters.h"
+#include "unity_gamma.h"
 #include "unity_nodes.h"
 #include "unity_report.h"
 
 #include "io/mdx_animation.h"
 #include "io/mdx_model_adapter.h"
+#include "renderer/bls/bls_mat_params.h"
 #include "renderer/particle/base/particle_curve.h"
 #include "renderer/particle/output/particle_material.h"
 #include "renderer/particle/particle_adapters.h"
@@ -21,6 +23,7 @@ namespace {
 
 namespace json = ::whiteout::models::gltf::json;
 namespace particle = ::whiteout::flakes::renderer::particle;
+namespace bls = ::whiteout::flakes::renderer::bls;
 
 constexpr f32 kStep = std::numeric_limits<f32>::infinity();
 constexpr f32 kDegToRad = 3.14159265358979323846f / 180.0f;
@@ -199,6 +202,10 @@ std::vector<UnityEmitter> BuildEmitters(const io::MdxModelAdapter& adapter, cons
         if (const auto found = table.byObjectId.find(pe.node.objectId); found != table.byObjectId.end())
             e.node = table.nodes[found->second].name;
         e.blend = BlendName(desc->material.filterMode);
+        // Blend and Additive draw as stage 1's layers do; the multiplying modes carry their gamma error.
+        if (const bls::GxMatAlpha alpha = bls::FromParticleDesc(desc->material, bls::GxShaderID::SD).alpha;
+            alpha == bls::GxMatAlpha::Modulate || alpha == bls::GxMatAlpha::Modulate2X)
+            report.Add("emitter", e.name, GammaReportLine(alpha, options.gammaBackground));
         e.modelSpace = desc->modelSpace;
         e.squirt = cfg.squirt;
         e.headOn = desc->hasHead;
@@ -322,14 +329,14 @@ std::vector<UnityEmitter> BuildEmitters(const io::MdxModelAdapter& adapter, cons
     }
 
     for (UnityEmitter& e : out) {
-        e.tier = ProvisionalTier(e);
+        e.tier = CapacityTier(CapacityNeed(e, 0));
         if (!e.sort && e.blend == "Blend")
             report.Add("emitter", e.name, "sorted by distance in Unity, unsorted in Warcraft III");
     }
     return out;
 }
 
-u32 ProvisionalTier(const UnityEmitter& emitter) {
+f32 CapacityNeed(const UnityEmitter& emitter, u32 peak) {
     f32 maxRate = 0.0f;
     const auto scan = [&](const std::vector<UnityEmitterParamCurves>& clips) {
         for (const UnityEmitterParamCurves& clip : clips)
@@ -339,7 +346,11 @@ u32 ProvisionalTier(const UnityEmitter& emitter) {
     scan(emitter.sequences);
     scan(emitter.globalSequences);
     // A stream keeps rate * lifeSpan alive; a squirt adds a burst of (int)rate on top.
-    const f32 need = 1.15f * (maxRate * emitter.lifeSpan + (emitter.squirt ? std::floor(maxRate) : 0.0f));
+    const f32 stream = maxRate * emitter.lifeSpan + (emitter.squirt ? std::floor(maxRate) : 0.0f);
+    return 1.15f * std::max(static_cast<f32>(peak), stream);
+}
+
+u32 CapacityTier(f32 need) {
     for (const u32 tier : {128u, 512u, 2048u})
         if (need <= static_cast<f32>(tier))
             return tier;

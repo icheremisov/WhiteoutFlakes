@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 namespace whiteout::flakes::tools::unity_export {
 
@@ -114,6 +115,21 @@ GammaError EstimateGammaError(GxMatAlpha mode, f32 background, f32 fittedBackgro
             sum += diff;
         }
     return {static_cast<f32>(worst), static_cast<f32>(sum / ((kSteps + 1) * (kSteps + 1)))};
+}
+
+std::string GammaReportLine(GxMatAlpha mode, f32 fittedBackground) {
+    std::string text = "gamma blend emulated in linear, error in 8-bit steps (max/mean):";
+    const f32 backgrounds[3] = {0.0f, fittedBackground, 0.5f};
+    for (usize i = 0; i < 3; ++i) {
+        const GammaError e = EstimateGammaError(mode, backgrounds[i], fittedBackground);
+        char buffer[96];
+        std::snprintf(buffer, sizeof(buffer), "%s background %.2f: %.2f/%.2f", i == 0 ? "" : ";", backgrounds[i],
+                      e.maxAbs8, e.mean8);
+        text += buffer;
+    }
+    if (mode == GxMatAlpha::Modulate2X)
+        text += "; needs an HDR colour target (values > 1)";
+    return text;
 }
 
 } // namespace whiteout::flakes::tools::unity_export

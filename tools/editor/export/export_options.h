@@ -542,7 +542,8 @@ struct UnityExportOptions {
     u32 teamColor = 0;
     /// The background the gamma emulation of additive layers is fitted against.
     f32 gammaBackground = 0.16f;
-    /// A reference render is written beside the package (unused so far).
+    /// `<model>.reference.json` is written beside the package: the PE2 emitters
+    /// simulated over 8 seeds. Off, one seed sizes the capacity tiers and nothing is written.
     bool reference = false;
     /// As `MdxExportOptions::clips`; empty keeps every sequence.
     std::vector<ClipPick> clips;

@@ -15,6 +15,8 @@
 #include "export/unity/unity_gamma.h"
 #include "export/unity/unity_materials.h"
 #include "export/unity/unity_nodes.h"
+#include "export/unity/unity_particle_sim.h"
+#include "export/unity/unity_report.h"
 #include "export/unity/unity_space.h"
 #include "io/mdx_animation.h"
 #include "io/mdx_eval_math.h"
@@ -24,8 +26,13 @@
 #include "renderer/bls/bls_frame.h"
 #include "renderer/bls/bls_mat_params.h"
 #include "renderer/camera.h"
+#include "renderer/particle/base/particle2_emitter.h"
+#include "renderer/particle/base/particle_squirt.h"
+#include "renderer/particle/base/rnd_seed.h"
+#include "renderer/particle/emitter_factory.h"
 #include "renderer/particle/output/particle_material.h"
 #include "renderer/particle/particle_adapters.h"
+#include "renderer/particle/particle_service.h"
 #include "unity_curve_eval.h"
 #include "unity_export_fixtures.h"
 #include "unity_pe2_eval.h"
@@ -105,13 +112,13 @@ struct Exported {
     explicit Exported(mdx::Model model) : adapter(std::move(model)) {}
 };
 
-UnityExportResult Export(Exported& e, const fs::path& folder) {
+UnityExportResult Export(Exported& e, const fs::path& folder, const UnityExportOptions& options = {}) {
     ExportSubject subject;
     subject.source = &e.adapter;
     subject.provider = &e.provider;
     subject.outPath = folder;
     subject.modelName = "quad";
-    return ExportModelAsUnity(subject, UnityExportOptions{});
+    return ExportModelAsUnity(subject, options);
 }
 
 std::vector<std::string> PngsIn(const fs::path& folder) {
@@ -2270,7 +2277,8 @@ TEST_CASE("unity fixtures are written", "[.fixtures]") {
         subject.provider = &e.provider;
         subject.outPath = folder;
         subject.modelName = fixture.name;
-        const UnityExportOptions options;
+        UnityExportOptions options;
+        options.reference = true;
         const UnityExportResult result = ExportModelAsUnity(subject, options);
         INFO(result.error);
         REQUIRE(result.ok);
@@ -2731,7 +2739,7 @@ TEST_CASE("unsorted blend emitters are reported as sorted in Unity", "[unity]") 
     const Pe2Export x = ExportPe2(uf::Pe2BlendEffect(), temp.path);
     std::vector<std::string> lines;
     for (const std::string& line : x.report)
-        if (line.rfind("emitter ", 0) == 0)
+        if (line.rfind("emitter ", 0) == 0 && line.find("gamma") == std::string::npos)
             lines.push_back(line);
     // Blend is the one unsorted Blend emitter; Mod2X is sorted, the rest are not Blend.
     CHECK(lines == std::vector<std::string>{"emitter Blend: sorted by distance in Unity, unsorted in Warcraft III"});
@@ -2741,35 +2749,37 @@ TEST_CASE("unsorted blend emitters are reported as sorted in Unity", "[unity]") 
         CHECK(line.rfind("emitter ", 0) != 0);
 }
 
-TEST_CASE("provisional tier holds the live particles", "[unity]") {
+TEST_CASE("capacity tier holds the live particles", "[unity]") {
     UnityEmitter e;
     e.lifeSpan = 1.0f;
     e.sequences.push_back({});
     e.sequences[0].rate = {UnityKey{0, 100, 0, 0}};
-    CHECK(ProvisionalTier(e) == 128);
+    CHECK(CapacityTier(CapacityNeed(e, 0)) == 128);
     e.lifeSpan = 2.0f;
-    CHECK(ProvisionalTier(e) == 512);
+    CHECK(CapacityTier(CapacityNeed(e, 0)) == 512);
     e.sequences[0].rate.push_back(UnityKey{1, 800, 0, 0});
-    CHECK(ProvisionalTier(e) == 2048);
+    CHECK(CapacityTier(CapacityNeed(e, 0)) == 2048);
     e.sequences[0].rate.push_back(UnityKey{2, 1000, 0, 0});
-    CHECK(ProvisionalTier(e) == 8192);
+    CHECK(CapacityTier(CapacityNeed(e, 0)) == 8192);
     e.sequences[0].rate.pop_back();
     e.globalSequences.push_back({});
     e.globalSequences[0].rate = {UnityKey{0, 20000, 0, 0}};
-    CHECK(ProvisionalTier(e) == 8192);
+    CHECK(CapacityTier(CapacityNeed(e, 0)) == 8192);
     // A squirt emitter adds a burst of (int)rate: 1.15 * (120.9 * 5 + 120) = 833.
     UnityEmitter burst;
     burst.squirt = true;
     burst.lifeSpan = 5.0f;
     burst.sequences.push_back({});
     burst.sequences[0].rate = {UnityKey{0, 120.9f, 0, 0}};
-    CHECK(ProvisionalTier(burst) == 2048);
+    CHECK(CapacityTier(CapacityNeed(burst, 0)) == 2048);
     burst.lifeSpan = 0.5f;
-    CHECK(ProvisionalTier(burst) == 512);
+    CHECK(CapacityTier(CapacityNeed(burst, 0)) == 512);
+    // A simulated peak above what the rate keeps alive raises the tier: 1.15 * 2000 = 2300.
+    CHECK(CapacityTier(CapacityNeed(burst, 2000)) == 8192);
     burst.lifeSpan = 5.0f;
     burst.modelSpace = true;
     burst.blend = "Additive";
-    burst.tier = ProvisionalTier(burst);
+    burst.tier = CapacityTier(CapacityNeed(burst, 0));
     CHECK(EmitterTemplate(burst) == "PE2_Additive_Local_2048");
 }
 
@@ -2829,4 +2839,304 @@ TEST_CASE("visibility on a global sequence runs on its clock", "[unity]") {
     CHECK(lines ==
           std::vector<std::string>{
               "emitter Mixed: visibility runs on more than one clock, approximated on the sequence clock"});
+}
+
+// ---- reference, tiers and budget -------------------------------------------
+
+namespace {
+
+/// The renderer's emitter `i` of @p adapter, seeded as the reference seeds run 0.
+std::unique_ptr<particle::Emitter2> ReferenceEmitter(io::MdxModelAdapter& adapter, usize i) {
+    const std::vector<ParticleEmitterConfig> configs = adapter.GetParticleConfigs();
+    return particle::EmitterFactory::Create(particle::DescFromWc3Config(configs[i]), {},
+                                            particle::MixSeed(particle::MixSeed(0x1234567u, 0u), static_cast<u32>(i)));
+}
+
+/// How many 1/60 s steps the reference runs sequence @p q: two loops, or the
+/// sequence and @p life seconds held at its end.
+u32 ReferenceSteps(const mdx::Sequence& seq, f32 life) {
+    const i32 len = static_cast<i32>(seq.intervalEnd) - static_cast<i32>(seq.intervalStart);
+    const bool loop = !mdx::hasFlag(seq.flags, mdx::Sequence::Flag::NonLooping) && len > 0;
+    const i32 ms = loop ? 2 * len : len + static_cast<i32>(std::lround(life * 1000.0f));
+    return static_cast<u32>((ms * 60 + 999) / 1000);
+}
+
+ReferenceSet SimulateOne(io::MdxModelAdapter& adapter, std::vector<UnityEmitter>& emitters) {
+    const UnitySpace space{1.0f / 128.0f};
+    UnityReport report;
+    emitters = BuildEmitters(adapter, UnityNodeTable{}, space, report);
+    return SimulateReference(adapter, emitters, space, 1);
+}
+
+std::vector<std::string> LinesStartingWith(const std::vector<std::string>& report, const std::string& prefix) {
+    std::vector<std::string> out;
+    for (const std::string& line : report)
+        if (line.rfind(prefix, 0) == 0)
+            out.push_back(line);
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("reference alive count equals a hand-driven Emitter2", "[unity]") {
+    io::MdxModelAdapter adapter{uf::Pe2BlendEffect()};
+    std::vector<UnityEmitter> emitters;
+    const ReferenceSet ref = SimulateOne(adapter, emitters);
+    const mdx::Model& model = adapter.SourceModel();
+    REQUIRE(ref.seeds == 1);
+    REQUIRE(ref.sequences.size() == model.sequences.size());
+    for (u32 q = 0; q < model.sequences.size(); ++q) {
+        const mdx::Sequence& seq = model.sequences[q];
+        INFO(seq.name);
+        const i32 start = static_cast<i32>(seq.intervalStart);
+        const i32 len = static_cast<i32>(seq.intervalEnd) - start;
+        const bool loop = !mdx::hasFlag(seq.flags, mdx::Sequence::Flag::NonLooping);
+        const u32 steps = ReferenceSteps(seq, 1.2f);
+        REQUIRE(ref.sequences[q].emitters.size() == emitters.size());
+        for (usize i = 0; i < emitters.size(); ++i) {
+            INFO(emitters[i].name);
+            // One emitter alone in its own service: the reference's emitters must not touch each other.
+            particle::ParticleService service;
+            std::unique_ptr<particle::Emitter2> owned = ReferenceEmitter(adapter, i);
+            particle::Emitter2* em = owned.get();
+            service.AddEmitter(1, 0, std::move(owned));
+            particle::SquirtEdgeState edge;
+            const EmitterReference& r = ref.sequences[q].emitters[i];
+            REQUIRE(r.aliveMean.size() == steps);
+            u32 peak = 0;
+            for (u32 k = 0; k < steps; ++k) {
+                const i32 elapsed = static_cast<i32>(std::lround(k * 1000.0 / 60.0));
+                const ClipRef clip{static_cast<i32>(q), loop ? start + elapsed % len : start + std::min(elapsed, len)};
+                PoseRequest request = PoseRequest::OneClip(clip);
+                request.globalTimeMs = elapsed;
+                const auto ps = adapter.Evaluate(request).particleStates[i];
+                em->ApplyState(ps);
+                if (ps.squirting && particle::SquirtEdge(ps.emissionRate, edge))
+                    em->SetSquirtPending(true);
+                service.Simulate(1.0f / 60.0f);
+                const u32 alive = static_cast<u32>(em->TotalAlive());
+                peak = std::max(peak, alive);
+                CHECK(r.aliveMean[k] == static_cast<f32>(alive));
+                CHECK(r.aliveMin[k] == r.aliveMean[k]);
+                CHECK(r.aliveMax[k] == r.aliveMean[k]);
+            }
+            CHECK(r.peak == peak);
+            CHECK(peak > 0);
+        }
+    }
+}
+
+TEST_CASE("reference squirt times follow the rate track", "[unity]") {
+    io::MdxModelAdapter adapter{uf::Pe2SquirtEffect()};
+    std::vector<UnityEmitter> emitters;
+    const ReferenceSet ref = SimulateOne(adapter, emitters);
+    const mdx::Model& model = adapter.SourceModel();
+    REQUIRE(ref.sequences.size() == 3);
+    // Stand (333..1333), run twice. A squirt emitter's rate holds each key, so
+    // it leaves 0 at 500 and at 1000; the seam (8 -> 0) is no edge, and the
+    // second loop bursts again at 500.
+    const std::vector<f32>& stand = ref.sequences[1].emitters[0].squirtTimes;
+    REQUIRE(stand.size() == 4);
+    const f32 expected[] = {0.167f, 0.667f, 1.167f, 1.667f};
+    for (usize n = 0; n < 4; ++n)
+        CHECK(stand[n] == Approx(expected[n]).margin(1e-3));
+    // Every sequence: a burst at each upward crossing of the rate, and at the
+    // start (SetDesc arms that one), whenever (int)rate gives particles.
+    for (u32 q = 0; q < model.sequences.size(); ++q) {
+        const mdx::Sequence& seq = model.sequences[q];
+        INFO(seq.name);
+        const i32 start = static_cast<i32>(seq.intervalStart);
+        const i32 len = static_cast<i32>(seq.intervalEnd) - start;
+        const bool loop = !mdx::hasFlag(seq.flags, mdx::Sequence::Flag::NonLooping);
+        std::vector<f32> bursts;
+        f32 last = 0.0f;
+        for (u32 k = 0; k < ReferenceSteps(seq, 1.2f); ++k) {
+            const i32 elapsed = static_cast<i32>(std::lround(k * 1000.0 / 60.0));
+            const ClipRef clip{static_cast<i32>(q), loop ? start + elapsed % len : start + std::min(elapsed, len)};
+            const f32 rate = adapter.Evaluate(PoseRequest::OneClip(clip)).particleStates[0].emissionRate;
+            const bool edge = k > 0 && rate > 0.02f && last <= 0.02f;
+            if ((k == 0 || edge) && static_cast<i32>(rate) >= 1)
+                bursts.push_back(static_cast<f32>(k) / 60.0f);
+            last = rate;
+        }
+        const std::vector<f32>& times = ref.sequences[q].emitters[0].squirtTimes;
+        REQUIRE(times.size() == bursts.size());
+        for (usize n = 0; n < bursts.size(); ++n)
+            CHECK(times[n] == Approx(bursts[n]));
+    }
+}
+
+TEST_CASE("tier covers the peak", "[unity]") {
+    for (const mdx::Model& model : {uf::Pe2BlendEffect(), uf::Pe2AnimatedEffect(), uf::Pe2SquirtEffect()}) {
+        TempDir temp;
+        const Pe2Export x = ExportPe2(model, temp.path);
+        const json::Value& emitters = x.doc.arrayOf("emitters");
+        const json::Value* budget = x.doc.find("budget");
+        REQUIRE(budget != nullptr);
+        const json::Value& peaks = budget->arrayOf("emitters");
+        REQUIRE(peaks.size() == emitters.size());
+        for (usize i = 0; i < emitters.size(); ++i) {
+            const json::Value& e = emitters.at(i);
+            INFO(e.stringOf("name"));
+            const u32 peak = peaks.at(i).u32Of("peak");
+            const u32 tier = e.u32Of("tier");
+            CHECK(peak > 0);
+            CHECK(peaks.at(i).u32Of("tier") == tier);
+            CHECK(static_cast<f32>(tier) >= 1.15f * static_cast<f32>(peak));
+            const std::string suffix = "_" + std::to_string(tier);
+            const std::string name = e.stringOf("template");
+            CHECK(name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0);
+        }
+    }
+    // The peak, not the rate alone, decides when it is the larger: 1.15 * 300 = 345.
+    std::vector<UnityEmitter> emitters(1);
+    emitters[0].name = "Peak";
+    emitters[0].lifeSpan = 1.0f;
+    emitters[0].sequences.push_back({});
+    emitters[0].sequences[0].rate = {UnityKey{0, 100, 0, 0}};
+    ReferenceSet ref;
+    ref.seeds = 1;
+    ref.peak = {300};
+    UnityReport report;
+    AssignTiers(emitters, ref, report);
+    CHECK(emitters[0].tier == 512);
+    CHECK(report.Lines().empty());
+}
+
+TEST_CASE("capacity above the top tier warns and clamps", "[unity]") {
+    TempDir temp;
+    const Pe2Export x = ExportPe2(uf::Pe2FloodEffect(), temp.path);
+    const json::Value& e = x.doc.arrayOf("emitters").at(0);
+    CHECK(e.u32Of("tier") == 8192);
+    CHECK(e.stringOf("template") == "PE2_Blend_World_8192");
+    std::vector<std::string> lines;
+    for (const std::string& line : LinesStartingWith(x.report, "emitter Flood: "))
+        if (line.find("tier") != std::string::npos)
+            lines.push_back(line);
+    REQUIRE(lines.size() == 1);
+    CHECK(lines[0].find("above the largest tier (8192)") != std::string::npos);
+}
+
+TEST_CASE("budget lines and thresholds", "[unity]") {
+    // Pe2BlendEffect: five systems, head + tail counted apart (Modulate draws both).
+    TempDir temp;
+    const Pe2Export x = ExportPe2(uf::Pe2BlendEffect(), temp.path);
+    const json::Value* budget = x.doc.find("budget");
+    REQUIRE(budget != nullptr);
+    CHECK(budget->u32Of("systems") == 5);
+    CHECK(budget->u32Of("outputs") == 6);
+    const json::Value& emitters = budget->arrayOf("emitters");
+    REQUIRE(emitters.size() == 5);
+    u32 sum = 0, top = 0;
+    for (usize i = 0; i < emitters.size(); ++i) {
+        sum += emitters.at(i).u32Of("peak");
+        top = std::max(top, emitters.at(i).u32Of("peak"));
+    }
+    const u32 total = budget->u32Of("peak");
+    CHECK(total <= sum);
+    CHECK(total >= top);
+    // One 4x4 texture, shared by every emitter, at 4 bytes a texel.
+    CHECK(budget->u32Of("textureBytes") == 64);
+    const json::Value& tiers = budget->arrayOf("tiers");
+    REQUIRE(tiers.size() == 1);
+    CHECK(tiers.at(0).u32Of("tier") == 128);
+    CHECK(tiers.at(0).u32Of("count") == 5);
+    const std::vector<std::string> lines = LinesStartingWith(x.report, "budget ");
+    REQUIRE(lines.size() == 1);
+    CHECK(lines[0] == "budget model: peak " + std::to_string(total) +
+                          " particles, 5 systems, 6 outputs, tiers 128 x5, textures 64 B");
+    CHECK(budget->arrayOf("warnings").size() == 0);
+
+    // Above 1000 particles.
+    TempDir flood;
+    const Pe2Export many = ExportPe2(uf::Pe2FloodEffect(), flood.path);
+    const std::vector<std::string> warned = LinesStartingWith(many.report, "budget particles: ");
+    REQUIRE(warned.size() == 1);
+    const u32 floodPeak = many.doc.find("budget")->u32Of("peak");
+    CHECK(floodPeak > 1000);
+    CHECK(warned[0] == "budget particles: peak " + std::to_string(floodPeak) + " above 1000");
+
+    // Above 8 systems.
+    mdx::Model nine = uf::Pe2BlendEffect();
+    for (u32 i = 0; i < 4; ++i) {
+        nine.particleEmitters2.push_back(uf::FixturePe2(("Extra" + std::to_string(i)).c_str(), 6 + i, 0));
+        nine.pivotPoints.push_back(Vector3f{0, 5.0f * static_cast<f32>(i), 20.0f});
+    }
+    TempDir systems;
+    const Pe2Export wide = ExportPe2(nine, systems.path);
+    CHECK(LinesStartingWith(wide.report, "budget systems: ") ==
+          std::vector<std::string>{"budget systems: 9 above 8"});
+    CHECK(wide.doc.find("budget")->arrayOf("warnings").size() == 1);
+}
+
+TEST_CASE("reference file only with the flag", "[unity]") {
+    TempDir temp;
+    Exported e(uf::Pe2SquirtEffect());
+    e.provider.files["Textures\\Quad.blp"] = uf::SolidPng();
+    REQUIRE(Export(e, temp.path).ok);
+    CHECK_FALSE(fs::exists(temp.path / "quad.reference.json"));
+
+    UnityExportOptions options;
+    options.reference = true;
+    REQUIRE(Export(e, temp.path, options).ok);
+    REQUIRE(fs::exists(temp.path / "quad.reference.json"));
+    const json::Value doc = ReadJson(temp.path / "quad.reference.json");
+    CHECK(doc.u32Of("seeds") == 8);
+    CHECK(doc.f32Of("dt") == Approx(1.0 / 60.0));
+    const json::Value& sequences = doc.arrayOf("sequences");
+    REQUIRE(sequences.size() == 3);
+    const mdx::Model& model = e.adapter.SourceModel();
+    for (usize q = 0; q < sequences.size(); ++q) {
+        const json::Value& s = sequences.at(q);
+        CHECK(s.stringOf("name") == model.sequences[q].name);
+        const json::Value& emitters = s.arrayOf("emitters");
+        REQUIRE(emitters.size() == 1);
+        const json::Value& r = emitters.at(0);
+        CHECK(r.stringOf("name") == "Burst");
+        const json::Value& mean = r.arrayOf("aliveMean");
+        const json::Value& lo = r.arrayOf("aliveMin");
+        const json::Value& hi = r.arrayOf("aliveMax");
+        REQUIRE(mean.size() == ReferenceSteps(model.sequences[q], 1.2f));
+        REQUIRE(lo.size() == mean.size());
+        REQUIRE(hi.size() == mean.size());
+        for (usize k = 0; k < mean.size(); ++k) {
+            CHECK(lo.at(k).asF32() <= mean.at(k).asF32());
+            CHECK(mean.at(k).asF32() <= hi.at(k).asF32());
+        }
+        // A sample every 6 steps, each with its 10 age bins.
+        const json::Value& samples = r.arrayOf("samples");
+        CHECK(samples.size() == (mean.size() + 5) / 6);
+        for (usize n = 0; n < samples.size(); ++n) {
+            CHECK(samples.at(n).arrayOf("binCount").size() == 10);
+            CHECK(samples.at(n).arrayOf("size").size() == 10);
+            CHECK(samples.at(n).arrayOf("alpha").size() == 10);
+            CHECK(samples.at(n).arrayOf("color").size() == 10);
+        }
+    }
+
+    // Without the flag again, the earlier file goes.
+    REQUIRE(Export(e, temp.path).ok);
+    CHECK_FALSE(fs::exists(temp.path / "quad.reference.json"));
+}
+
+TEST_CASE("modulate emitters report their gamma error, mod2x asks for hdr", "[unity]") {
+    TempDir temp;
+    const Pe2Export x = ExportPe2(uf::Pe2BlendEffect(), temp.path);
+    const std::vector<std::string> modulate = LinesStartingWith(x.report, "emitter Modulate: ");
+    const std::vector<std::string> mod2x = LinesStartingWith(x.report, "emitter Mod2X: ");
+    REQUIRE(modulate.size() == 1);
+    REQUIRE(mod2x.size() == 1);
+    // The layers' wording, from the same estimate.
+    CHECK(modulate[0] == "emitter Modulate: " + GammaReportLine(renderer::bls::GxMatAlpha::Modulate, 0.16f));
+    CHECK(mod2x[0] == "emitter Mod2X: " + GammaReportLine(renderer::bls::GxMatAlpha::Modulate2X, 0.16f));
+    CHECK(modulate[0].find("gamma blend emulated in linear") != std::string::npos);
+    CHECK(modulate[0].find("needs an HDR colour target") == std::string::npos);
+    CHECK(mod2x[0].find("; needs an HDR colour target (values > 1)") != std::string::npos);
+    // Not budget lines, and no other emitter has one.
+    for (const std::string& line : x.report) {
+        if (line.rfind("budget ", 0) == 0)
+            CHECK(line.find("gamma") == std::string::npos);
+        if (line.rfind("emitter ", 0) == 0 && line.find("gamma") != std::string::npos)
+            CHECK((line.rfind("emitter Modulate: ", 0) == 0 || line.rfind("emitter Mod2X: ", 0) == 0));
+    }
 }

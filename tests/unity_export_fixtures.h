@@ -692,6 +692,18 @@ inline mdx::Model Pe2SquirtEffect() {
     return model;
 }
 
+/// QuadEffect with one PE2 under the root that keeps 20000 particles alive
+/// (rate 20000, life 1 s): more than the largest capacity tier holds.
+inline mdx::Model Pe2FloodEffect() {
+    mdx::Model model = QuadEffect();
+    mdx::ParticleEmitter2 pe = FixturePe2("Flood", 1, 0);
+    pe.emissionRate = 20000.0f;
+    pe.lifespan = 1.0f;
+    model.particleEmitters2.push_back(pe);
+    model.pivotPoints.push_back(Vector3f{0, 0, 10});
+    return model;
+}
+
 /// QuadEffect with two global sequences (700, 450) that Stand's start (333) lands
 /// mid-loop in. Blink's visibility is keyed on global sequence 0; Flicker hangs off
 /// bone Pulse, whose geoset 0 alpha is keyed on global sequence 1; Mixed has both.

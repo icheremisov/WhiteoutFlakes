@@ -12,7 +12,6 @@
 #include <whiteout/models/mdx/mdx.h>
 
 #include <algorithm>
-#include <cstdio>
 #include <numeric>
 #include <set>
 #include <string>
@@ -177,19 +176,6 @@ std::string LayerName(const LayerRef& ref) {
            std::to_string(ref.layer);
 }
 
-std::string GammaLine(bls::GxMatAlpha mode, f32 fitted) {
-    std::string text = "gamma blend emulated in linear, error in 8-bit steps (max/mean):";
-    const f32 backgrounds[3] = {0.0f, fitted, 0.5f};
-    for (usize i = 0; i < 3; ++i) {
-        const GammaError e = EstimateGammaError(mode, backgrounds[i], fitted);
-        char buffer[96];
-        std::snprintf(buffer, sizeof(buffer), "%s background %.2f: %.2f/%.2f", i == 0 ? "" : ";", backgrounds[i],
-                      e.maxAbs8, e.mean8);
-        text += buffer;
-    }
-    return text;
-}
-
 } // namespace
 
 const char* GxAlphaName(bls::GxMatAlpha alpha) {
@@ -349,10 +335,7 @@ json::Value LayersJson(const mdx::Model& model, const std::vector<renderer::mode
         out.push(std::move(entry));
 
         if (base.alpha >= bls::GxMatAlpha::Blend && base.alpha <= bls::GxMatAlpha::Modulate2X) {
-            std::string line = GammaLine(base.alpha, options.gammaBackground);
-            if (base.alpha == bls::GxMatAlpha::Modulate2X)
-                line += "; needs an HDR colour target (values > 1)";
-            report.Add("layer", LayerName(ref), line);
+            report.Add("layer", LayerName(ref), GammaReportLine(base.alpha, options.gammaBackground));
         }
     }
     return out;

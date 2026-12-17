@@ -56,15 +56,20 @@ struct UnityEmitter {
 /// One entry per `particleEmitters2` of the adapter's model, in order. Each
 /// clip of `options.clips` gets curves; a track on a global sequence goes to
 /// that global sequence and holds a constant in the sequences. Emitters Unity
-/// sorts but Warcraft III does not get a line in @p report.
+/// sorts but Warcraft III does not get a line in @p report, and so does each
+/// Modulate / Mod2X emitter, for its gamma error. The tier is the rate's alone
+/// until `AssignTiers` sets it from the reference.
 std::vector<UnityEmitter> BuildEmitters(const io::MdxModelAdapter& adapter, const UnityNodeTable& table,
                                         const UnitySpace& space, UnityReport& report,
                                         const UnityExportOptions& options = {});
 
-/// The provisional capacity tier: the smallest of 128 / 512 / 2048 / 8192 that
-/// holds 1.15 times the particles the rate keeps alive plus, for a squirt
-/// emitter, its (int)rate burst; 8192 above that.
-u32 ProvisionalTier(const UnityEmitter& emitter);
+/// The particles a system must hold: 1.15 (the renderer's pool headroom) times
+/// the larger of @p peak, the simulated one, and what the top rate keeps alive
+/// plus, for a squirt emitter, its (int)rate burst.
+f32 CapacityNeed(const UnityEmitter& emitter, u32 peak);
+
+/// The smallest of 128 / 512 / 2048 / 8192 that holds @p need; 8192 above that.
+u32 CapacityTier(f32 need);
 
 /// `PE2_<blend>_<Local|World>_<tier>`.
 std::string EmitterTemplate(const UnityEmitter& emitter);

@@ -8,6 +8,8 @@
 
 #include <whiteout/common_types.h>
 
+#include <string>
+
 namespace whiteout::flakes::renderer::bls {
 enum class GxMatAlpha : u8;
 }
@@ -38,5 +40,9 @@ struct GammaError {
 /// grid of [0, 1]. An additive layer is fitted to @p fittedBackground
 /// (`UnityExportOptions::gammaBackground`): exact over it, off elsewhere.
 GammaError EstimateGammaError(renderer::bls::GxMatAlpha mode, f32 background, f32 fittedBackground = 0.16f);
+
+/// The report text for a layer or emitter blending with @p mode: the error over
+/// black, @p fittedBackground and mid grey, and for Mod2X the HDR target it needs.
+std::string GammaReportLine(renderer::bls::GxMatAlpha mode, f32 fittedBackground);
 
 } // namespace whiteout::flakes::tools::unity_export

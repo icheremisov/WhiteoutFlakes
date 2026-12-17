@@ -3,6 +3,7 @@
 #include "unity_emitters.h"
 #include "unity_materials.h"
 #include "unity_nodes.h"
+#include "unity_particle_sim.h"
 #include "unity_report.h"
 #include "unity_space.h"
 
@@ -90,6 +91,16 @@ bool IsOwnTexture(const std::string& relative) {
 
 bool WriteText(const std::filesystem::path& path, const std::string& text) {
     return WriteFileCreatingDirs(path, {reinterpret_cast<const u8*>(text.data()), text.size()});
+}
+
+/// What a PNG takes as RGBA8 texels, from its IHDR; 0 for anything else.
+u64 PngTexelBytes(const std::vector<u8>& png) {
+    if (png.size() < 24)
+        return 0;
+    const auto be32 = [&](usize at) {
+        return (u32{png[at]} << 24) | (u32{png[at + 1]} << 16) | (u32{png[at + 2]} << 8) | u32{png[at + 3]};
+    };
+    return u64{be32(16)} * be32(20) * 4;
 }
 
 /// Ribbons, PE1 emitters and events are not exported yet; each node says so.
@@ -289,6 +300,7 @@ UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityEx
     const mdx::Model& source = adapter->SourceModel();
     const std::array<u8, 3> team = PlayerColor(options.teamColor);
     json::Value textures = json::Value::array();
+    std::vector<u64> textureBytes(source.textures.size(), 0);
     const auto describe = [&](u32 t) {
         return t < staged.document->textures.size() ? wem::Describe(staged.document->textures[t])
                                                     : "texture" + std::to_string(t);
@@ -315,6 +327,8 @@ UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityEx
             report.Add("texture", from, "could not write " + relative);
             return {};
         }
+        if (image.texture < textureBytes.size())
+            textureBytes[image.texture] = std::max(textureBytes[image.texture], PngTexelBytes(png.bytes));
         return relative;
     };
     // The FBX's images first, under the names the file gives them; replaying
@@ -383,7 +397,12 @@ UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityEx
     doc.set("globalSequences", clipsJson(BakeGlobalSequences(source, nodeTable, space, options, report)));
     doc.set("layers",
             LayersJson(source, const_cast<io::MdxModelAdapter*>(adapter)->GetMaterials(), options, report));
-    doc.set("emitters", EmittersJson(BuildEmitters(*adapter, nodeTable, space, report, options)));
+    // The reference sizes the tiers before the template names are written.
+    std::vector<UnityEmitter> emitters = BuildEmitters(*adapter, nodeTable, space, report, options);
+    const ReferenceSet reference = SimulateReference(*adapter, emitters, space, options.reference ? 8 : 1, options);
+    AssignTiers(emitters, reference, report);
+    doc.set("emitters", EmittersJson(emitters));
+    ReportBudget(emitters, reference, textureBytes, report, doc);
     doc.set("cameras", CamerasJson(source, const_cast<io::MdxModelAdapter*>(adapter)->GetCameraPresets(), space, report));
     json::Value lines = json::Value::array();
     std::string reportText;
@@ -396,6 +415,17 @@ UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityEx
     if (!WriteText(wc3fxPath, json::Write(doc)) || !WriteText(subject.outPath / "report.txt", reportText)) {
         result.error = "could not write the package files";
         return result;
+    }
+    const std::filesystem::path referencePath =
+        subject.outPath / io::FsPathFromUtf8(subject.modelName + ".reference.json");
+    if (options.reference) {
+        if (!WriteText(referencePath, json::Write(ReferenceJson(reference, emitters)))) {
+            result.error = "could not write the reference";
+            return result;
+        }
+    } else {
+        std::error_code ec;
+        std::filesystem::remove(referencePath, ec);
     }
     std::set<std::string> written;
     for (const auto& [texture, relative] : pngOf)
