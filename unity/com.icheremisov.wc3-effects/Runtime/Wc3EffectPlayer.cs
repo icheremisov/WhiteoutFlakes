@@ -7,7 +7,7 @@ namespace Wc3Effects
 {
     /// <summary>
     /// The effect's clock: one sequence on layer 0 of a manually evaluated graph, each global
-    /// sequence on a layer above it with its own looping time.
+    /// sequence on a layer above it with its own looping time. Steps its PE2 emitters on the same clock.
     /// </summary>
     public class Wc3EffectPlayer : MonoBehaviour
     {
@@ -26,6 +26,15 @@ namespace Wc3Effects
         public float Time { get; private set; }
         /// <summary>The playing sequence's name; null before the first.</summary>
         public string Current => current?.name;
+        /// <summary>The playing sequence's index in <see cref="Wc3EffectData.sequences"/>; -1 before the first.</summary>
+        public int SequenceIndex { get; private set; } = -1;
+        /// <summary>Changes each time a sequence starts, Birth's hand-over to Stand included.</summary>
+        public int SequenceSerial { get; private set; }
+        /// <summary>False once a release has stopped the emitters: after Death, or at once without one.</summary>
+        public bool Emitting => !draining;
+
+        /// <summary>Seconds into global sequence <paramref name="g"/>.</summary>
+        public float GlobalTime(int g) => globalTimes != null && g >= 0 && g < globalTimes.Length ? globalTimes[g] : 0;
 
         Wc3EffectData.Sequence current;
         float[] globalTimes;
@@ -34,6 +43,10 @@ namespace Wc3Effects
         AnimationClipPlayable sequencePlayable;
         AnimationClipPlayable[] globalPlayables;
         bool releasing, released;
+        // After a release the emitters stop and the effect waits for their particles to die, at most drainLimit seconds.
+        bool draining;
+        float drained, drainLimit;
+        Wc3EmitterBinder[] binders;
         Renderer[] promotable;
         MaterialPropertyBlock block;
 
@@ -76,7 +89,7 @@ namespace Wc3Effects
             Begin(seq);
         }
 
-        /// <summary>Plays Death, if there is one, then destroys the effect.</summary>
+        /// <summary>Plays Death, if there is one, stops the emitters, then destroys the effect when their particles are gone.</summary>
         public void Release()
         {
             if (releasing)
@@ -84,7 +97,7 @@ namespace Wc3Effects
             releasing = true;
             var death = Find("Death");
             if (death == null)
-                Finish();
+                Drain();
             else
                 Begin(death);
         }
@@ -100,18 +113,27 @@ namespace Wc3Effects
                 globalTimes[g] = length > 0 ? (globalTimes[g] + seconds) % length : 0;
             }
 
+            if (draining)
+                drained += seconds;
             if (current == null)
             {
                 Evaluate();
+                StepEmitters(seconds);
                 return;
             }
             Time += seconds;
             while (Time > current.length)
             {
-                if (releasing)
+                if (releasing && !draining)
                 {
-                    Finish();
-                    return;
+                    // Death has ended: its overshoot already counts towards the drain.
+                    var over = Time - current.length;
+                    Time = current.length;
+                    Drain();
+                    if (released)
+                        return;
+                    drained = over;
+                    break;
                 }
                 Wc3EffectData.Sequence stand;
                 if (autoStand && Is(current, "Birth") && (stand = Find("Stand")) != null)
@@ -126,6 +148,35 @@ namespace Wc3Effects
                 break;
             }
             Evaluate();
+            StepEmitters(seconds);
+        }
+
+        void StepEmitters(float seconds)
+        {
+            var spent = true;
+            foreach (var binder in binders)
+            {
+                if (binder == null)
+                    continue;
+                binder.Step(seconds);
+                spent &= binder.Spent;
+            }
+            if (draining && (spent || drained >= drainLimit))
+                Finish();
+        }
+
+        void Drain()
+        {
+            draining = true;
+            drained = 0;
+            EnsureGraph();
+            drainLimit = 0;
+            foreach (var binder in binders)
+                if (binder != null && binder.Emitter != null)
+                    drainLimit = Mathf.Max(drainLimit, binder.Emitter.lifeSpan);
+            drainLimit += 0.5f;
+            if (binders.Length == 0)
+                Finish();
         }
 
         void Begin(Wc3EffectData.Sequence seq)
@@ -139,6 +190,8 @@ namespace Wc3Effects
         {
             EnsureGraph();
             current = seq;
+            SequenceIndex = Array.IndexOf(data.sequences, seq);
+            ++SequenceSerial;
             if (sequencePlayable.IsValid() && current != null)
             {
                 mixer.DisconnectInput(0);
@@ -157,6 +210,7 @@ namespace Wc3Effects
         {
             if (graph.IsValid())
                 return;
+            binders = GetComponentsInChildren<Wc3EmitterBinder>(true);
             graph = PlayableGraph.Create(name + ".Wc3EffectPlayer");
             graph.SetTimeUpdateMode(DirectorUpdateMode.Manual);
             if (!TryGetComponent(out Animator animator))
