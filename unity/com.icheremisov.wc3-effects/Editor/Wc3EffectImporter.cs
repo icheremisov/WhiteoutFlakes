@@ -15,7 +15,7 @@ namespace Wc3Effects.Editor
     /// same name and the PNGs in <c>textures/</c>: one Renderer per WC3 layer, its materials, the clips.
     /// </summary>
     // Imported after the FBX and the PNGs, which it reads.
-    [ScriptedImporter(1, "wc3fx", 1000)]
+    [ScriptedImporter(2, "wc3fx", 1000)]
     public class Wc3EffectImporter : ScriptedImporter
     {
         public Color teamColor = new(1, 0.0118f, 0.0118f, 1);
@@ -113,7 +113,8 @@ namespace Wc3Effects.Editor
             for (var k = 0; k < fx.nodes.Count; ++k)
             {
                 var node = fx.nodes[k];
-                if (nodes[k] == null || node.billboard == "none")
+                // Camera-anchored alone still needs the component: its position tracks the camera.
+                if (nodes[k] == null || (node.billboard == "none" && !node.cameraAnchored))
                     continue;
                 if (!Enum.TryParse<Wc3BillboardMode>(node.billboard, true, out var mode))
                 {

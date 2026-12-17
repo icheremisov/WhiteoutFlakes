@@ -28,9 +28,11 @@ namespace Wc3Effects
         /// <summary>Null means <c>Camera.main</c>.</summary>
         public Camera target;
 
-        // The node's own rotation: what the animation last wrote, not the billboard.
+        // The node's own rotation and scale: what the animation last wrote, not the billboard.
         Quaternion ownLocal = Quaternion.identity;
+        Vector3 ownScale = Vector3.one;
         Quaternion written;
+        Vector3 writtenScale;
         bool wrote;
         int appliedFrame = -1;
 
@@ -60,13 +62,15 @@ namespace Wc3Effects
             if (cam == null)
                 return;
 
-            // A local rotation other than the one written here is a fresh pose from the animation.
+            // A local pose other than the one written here is fresh from the animation.
             var local = transform.localRotation;
             if (!wrote || !SameBits(local, written))
                 ownLocal = local;
+            var scale = transform.localScale;
+            if (!wrote || !SameBits(scale, writtenScale))
+                ownScale = scale;
 
             var parent = transform.parent;
-            var parentRotation = parent != null ? parent.rotation : Quaternion.identity;
             var eye = cam.transform.position;
 
             if (cameraAnchored)
@@ -83,47 +87,74 @@ namespace Wc3Effects
                 return;
             var t = -forward.normalized;
             var up = Vector3.up;
-            var pre = parentRotation * ownLocal;
 
-            Quaternion rotation;
+            // The world images of local X, Y and Z, left-handed where the viewer's basis is.
+            Vector3 x, y, z;
             switch (mode)
             {
                 case Wc3BillboardMode.Full:
                 {
                     var right = OrElse(Vector3.Cross(up, t), Vector3.right);
-                    rotation = Quaternion.LookRotation(t, Vector3.Cross(t, right)) * ownLocal;
+                    var basis = Quaternion.LookRotation(t, Vector3.Cross(t, right)) * ownLocal;
+                    (x, y, z) = (basis * Vector3.right, basis * Vector3.up, basis * Vector3.forward);
                     break;
                 }
                 case Wc3BillboardMode.LockX:
                 {
-                    // The viewer's basis is mirrored here (X x Y = -Z); only its rotation is kept.
-                    var f = OrElse(pre * Vector3.forward, Vector3.forward);
-                    rotation = Quaternion.LookRotation(f, OrElse(Vector3.Cross(f, t), Vector3.up));
+                    // Z = toCam x X, Y = X x Z: Y turns toward the camera and the frame is mirrored.
+                    z = OrElse(Own(Vector3.forward), Vector3.forward);
+                    y = OrElse(Vector3.Cross(z, t), Vector3.up);
+                    x = Vector3.Cross(z, y);
                     break;
                 }
                 case Wc3BillboardMode.LockY:
                 {
-                    var y = OrElse(-(pre * Vector3.right), Vector3.left);
-                    var u = OrElse(Vector3.Cross(y, t), Vector3.up);
-                    rotation = Quaternion.LookRotation(Vector3.Cross(u, y), u);
+                    var wy = OrElse(-Own(Vector3.right), Vector3.left);
+                    y = OrElse(Vector3.Cross(wy, t), Vector3.up);
+                    (x, z) = (-wy, Vector3.Cross(y, wy));
                     break;
                 }
                 case Wc3BillboardMode.LockZ:
                 {
-                    var right = OrElse(Vector3.Cross(up, t), Vector3.right);
-                    rotation = Quaternion.LookRotation(Vector3.Cross(right, up), up);
+                    x = OrElse(Vector3.Cross(up, t), Vector3.right);
+                    (y, z) = (up, Vector3.Cross(x, up));
                     break;
                 }
                 default:
+                {
                     if (!cameraAnchored)
                         return;
                     // Anchored alone: the position tracks, the rotation is the model's.
                     var player = GetComponentInParent<Wc3EffectPlayer>();
-                    rotation = player != null ? player.transform.rotation : transform.root.rotation;
+                    var root = player != null ? player.transform : transform.root;
+                    (x, y, z) = (root.right, root.up, root.forward);
                     break;
+                }
             }
-            transform.rotation = rotation;
+            Orient(x, y, z);
+        }
+
+        // The node's own axis before facing: its parent's frame, mirror and all, turned by its own rotation.
+        Vector3 Own(Vector3 axis)
+        {
+            var parent = transform.parent;
+            return parent != null ? parent.TransformVector(ownLocal * axis) : ownLocal * axis;
+        }
+
+        // Writes a world frame as a local rotation, and a mirror as a negative X scale; the viewer keeps
+        // only the lengths of the node's axes, so the scale's signs are its own.
+        void Orient(Vector3 x, Vector3 y, Vector3 z)
+        {
+            var parent = transform.parent;
+            if (parent != null)
+                (x, y, z) = (parent.InverseTransformVector(x), parent.InverseTransformVector(y),
+                    parent.InverseTransformVector(z));
+            var mirrored = Vector3.Dot(Vector3.Cross(x, y), z) < 0;
+            transform.localRotation = Quaternion.LookRotation(z, y);
+            var s = new Vector3(Mathf.Abs(ownScale.x), Mathf.Abs(ownScale.y), Mathf.Abs(ownScale.z));
+            transform.localScale = mirrored ? new Vector3(-s.x, s.y, s.z) : s;
             written = transform.localRotation;
+            writtenScale = transform.localScale;
             wrote = true;
         }
 
@@ -131,5 +162,7 @@ namespace Wc3Effects
 
         static bool SameBits(Quaternion a, Quaternion b) =>
             a.x.Equals(b.x) && a.y.Equals(b.y) && a.z.Equals(b.z) && a.w.Equals(b.w);
+
+        static bool SameBits(Vector3 a, Vector3 b) => a.x.Equals(b.x) && a.y.Equals(b.y) && a.z.Equals(b.z);
     }
 }

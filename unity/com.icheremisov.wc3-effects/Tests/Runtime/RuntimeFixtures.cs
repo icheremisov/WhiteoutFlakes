@@ -32,6 +32,14 @@ namespace Wc3Effects.Tests
             public float time;
             public string node;
             public float[] r;
+            public float[] t;
+            /// <summary>The world images of local X, Y and Z, three floats each.</summary>
+            public float[] axes;
+
+            public Vector3 Axis(int j) => new Vector3(axes[3 * j], axes[3 * j + 1], axes[3 * j + 2]);
+
+            /// <summary>Below zero for a mirrored frame, which no rotation alone reproduces.</summary>
+            public float Handedness => Vector3.Dot(Vector3.Cross(Axis(0), Axis(1)), Axis(2));
         }
 
         [Serializable]
@@ -78,6 +86,16 @@ namespace Wc3Effects.Tests
 
         public static Vector3 V3(float[] a) => new Vector3(a[0], a[1], a[2]);
         public static Quaternion Q(float[] a) => new Quaternion(a[0], a[1], a[2], a[3]);
+
+        /// <summary>Degrees between two directions, in double.</summary>
+        public static double AngleDeg(Vector3 a, Vector3 b)
+        {
+            double cx = (double)a.y * b.z - (double)a.z * b.y;
+            double cy = (double)a.z * b.x - (double)a.x * b.z;
+            double cz = (double)a.x * b.y - (double)a.y * b.x;
+            double dot = (double)a.x * b.x + (double)a.y * b.y + (double)a.z * b.z;
+            return Math.Atan2(Math.Sqrt(cx * cx + cy * cy + cz * cz), dot) * 180 / Math.PI;
+        }
 
         /// <summary>Degrees between two rotations, exact for small angles (<c>Quaternion.Angle</c> rounds below ~0.16°).</summary>
         public static double AngleDeg(Quaternion a, Quaternion b)
