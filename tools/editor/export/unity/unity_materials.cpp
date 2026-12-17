@@ -270,6 +270,21 @@ json::Value LayersJson(const mdx::Model& model, const std::vector<renderer::mode
     for (usize r = 0; r < order.size(); ++r)
         rank[order[r]] = r;
 
+    // Hidden at rest or drawn only by team colour: the FBX still carries the mesh.
+    for (u32 g = 0; g < model.geosets.size(); ++g) {
+        const u32 m = model.geosets[g].materialId;
+        const mdx::GeosetAnimation* ga = AnimationOf(model, g);
+        bool teamOnly = m < model.materials.size() && !model.materials[m].layers.empty();
+        if (teamOnly)
+            for (const mdx::Layer& layer : model.materials[m].layers) {
+                const u32 id = layer.textureId < model.textures.size() ? model.textures[layer.textureId].replaceableId : 0;
+                teamOnly = teamOnly && (id == 1 || id == 2);
+            }
+        if ((ga != nullptr && ga->alpha == 0.0f) || teamOnly)
+            report.Add("geoset", std::to_string(g),
+                       "hidden at rest / drawn only by team colour \xE2\x80\x94 present in FBX for the prefab's layers");
+    }
+
     json::Value out = json::Value::array();
     for (usize j = 0; j < layers.size(); ++j) {
         const LayerRef& ref = layers[j];
@@ -333,8 +348,12 @@ json::Value LayersJson(const mdx::Model& model, const std::vector<renderer::mode
         entry.set("static", std::move(still));
         out.push(std::move(entry));
 
-        if (base.alpha == bls::GxMatAlpha::Blend || base.alpha == bls::GxMatAlpha::Add)
-            report.Add("layer", LayerName(ref), GammaLine(base.alpha, options.gammaBackground));
+        if (base.alpha >= bls::GxMatAlpha::Blend && base.alpha <= bls::GxMatAlpha::Modulate2X) {
+            std::string line = GammaLine(base.alpha, options.gammaBackground);
+            if (base.alpha == bls::GxMatAlpha::Modulate2X)
+                line += "; needs an HDR colour target (values > 1)";
+            report.Add("layer", LayerName(ref), line);
+        }
     }
     return out;
 }

@@ -283,14 +283,10 @@ UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityEx
     }
     const wem::FbxExport exported = converted.take();
 
-    // Textures: the exporter's own earlier files go first, nothing else does.
+    // Textures: the exporter's own earlier files are removed once the new
+    // `.wc3fx` is written, nothing else is.
     const std::filesystem::path wc3fxPath = subject.outPath / io::FsPathFromUtf8(subject.modelName + ".wc3fx");
-    for (const std::string& stale : PreviousTextures(wc3fxPath)) {
-        if (!IsOwnTexture(stale))
-            continue;
-        std::error_code ec;
-        std::filesystem::remove(subject.outPath / io::FsPathFromUtf8(stale), ec);
-    }
+    const std::vector<std::string> previousTextures = PreviousTextures(wc3fxPath);
     const mdx::Model& source = adapter->SourceModel();
     const std::array<u8, 3> team = PlayerColor(options.teamColor);
     json::Value textures = json::Value::array();
@@ -400,6 +396,15 @@ UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityEx
     if (!WriteText(wc3fxPath, json::Write(doc)) || !WriteText(subject.outPath / "report.txt", reportText)) {
         result.error = "could not write the package files";
         return result;
+    }
+    std::set<std::string> written;
+    for (const auto& [texture, relative] : pngOf)
+        written.insert(relative);
+    for (const std::string& stale : previousTextures) {
+        if (!IsOwnTexture(stale) || written.count(stale))
+            continue;
+        std::error_code ec;
+        std::filesystem::remove(subject.outPath / io::FsPathFromUtf8(stale), ec);
     }
     result.report = report.Lines();
     result.ok = true;

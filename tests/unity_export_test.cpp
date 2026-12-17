@@ -236,6 +236,18 @@ TEST_CASE("re-export removes stale textures it wrote", "[unity]") {
     CHECK(fs::exists(temp.path / "textures" / "keep.txt"));
 }
 
+TEST_CASE("a failed re-export keeps the textures of the last good one", "[unity]") {
+    TempDir temp;
+    Exported first(uf::QuadEffect(1));
+    first.provider.files["Textures\\Quad.blp"] = uf::SolidPng();
+    REQUIRE(Export(first, temp.path).ok);
+    fs::remove(temp.path / "quad.fbx");
+    fs::create_directory(temp.path / "quad.fbx");
+    Exported second(uf::QuadEffect(1));
+    CHECK_FALSE(Export(second, temp.path).ok);
+    CHECK(PngsIn(temp.path / "textures") == std::vector<std::string>{"Quad.png"});
+}
+
 TEST_CASE("missing texture is reported, not fatal", "[unity]") {
     TempDir temp;
     Exported e(uf::QuadEffect());
@@ -689,6 +701,25 @@ TEST_CASE("geosets drawn only at runtime keep their fbx mesh", "[unity]") {
     const std::string report = ReadText(temp.path / "report.txt");
     CHECK(report.find("skipped") == std::string::npos);
     CHECK(report.find("section") == std::string::npos);
+    const std::string note = "hidden at rest / drawn only by team colour";
+    CHECK(report.find("geoset 1: " + note) != std::string::npos);
+    CHECK(report.find("geoset 2: " + note) != std::string::npos);
+    CHECK(report.find("geoset 3: " + note) != std::string::npos);
+    CHECK(report.find("geoset 0: " + note) == std::string::npos);
+}
+
+TEST_CASE("modulate layers report their gamma error, mod2x asks for hdr", "[unity]") {
+    mdx::Model model = uf::QuadEffect();
+    for (const auto mode : {mdx::Layer::FilterMode::Modulate, mdx::Layer::FilterMode::Modulate2x}) {
+        mdx::Model m = model;
+        m.materials[0].layers[0].filterMode = mode;
+        TempDir temp;
+        ExportedModel(std::move(m), temp.path);
+        const std::string report = ReadText(temp.path / "report.txt");
+        CHECK(report.find("gamma blend emulated") != std::string::npos);
+        const bool hdr = report.find("needs an HDR colour target (values > 1)") != std::string::npos;
+        CHECK(hdr == (mode == mdx::Layer::FilterMode::Modulate2x));
+    }
 }
 
 TEST_CASE("billboard flags are carried", "[unity]") {
