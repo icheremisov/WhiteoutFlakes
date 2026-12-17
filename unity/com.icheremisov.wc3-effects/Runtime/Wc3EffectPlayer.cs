@@ -239,15 +239,20 @@ namespace Wc3Effects
         {
             if (!graph.IsValid())
                 return;
+            // The nodes pose on the viewer's whole-ms clock, as the emitters' curves do.
             if (sequencePlayable.IsValid() && current != null)
             {
                 // A looping clip wraps its own end frame to 0; the viewer shows the end frame there.
                 var length = current.length;
-                sequencePlayable.SetTime(current.loop && Time >= length && length > 0 ? length * (1 - 1e-6) : Time);
+                var time = Wc3EmitterBinder.Ms(Time);
+                sequencePlayable.SetTime(current.loop && time >= length && length > 0 ? length * (1 - 1e-6) : time);
             }
             for (var g = 0; g < globalPlayables.Length; ++g)
                 if (globalPlayables[g].IsValid())
-                    globalPlayables[g].SetTime(globalTimes[g]);
+                {
+                    var time = Wc3EmitterBinder.Ms(globalTimes[g]);
+                    globalPlayables[g].SetTime(time < data.globalSequences[g].length ? time : 0);
+                }
             graph.Evaluate();
         }
 

@@ -122,6 +122,6 @@ namespace Wc3Effects
         }
 
         // The viewer runs on lround'ed whole ms, so 10/60 s (166.67 ms) reads as 167 ms and reaches a key at 0.167 s.
-        static float Ms(float seconds) => Mathf.Round(seconds * 1000) / 1000;
+        internal static float Ms(float seconds) => Mathf.Round(seconds * 1000) / 1000;
     }
 }
