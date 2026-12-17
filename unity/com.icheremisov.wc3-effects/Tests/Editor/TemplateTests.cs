@@ -87,6 +87,28 @@ namespace Wc3Effects.Tests
             }
         }
 
+        // The graph's shape, read off the template's YAML: a regeneration that drops a setting
+        // still imports and spawns.
+        [Test]
+        public void TemplatesKeepTheirSettings()
+        {
+            foreach (var m in Modes)
+            foreach (var s in Spaces)
+            foreach (var t in Tiers)
+            {
+                var path = $"Packages/com.icheremisov.wc3-effects/VFX/PE2_{m}_{s}_{t}.vfx";
+                var yaml = System.IO.File.ReadAllText(FileUtil.GetPhysicalPath(path));
+                var lines = yaml.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
+                void Has(string line, int times = 1) =>
+                    Assert.AreEqual(times, lines.Count(l => l == line), $"{path}: \"{line}\"");
+                Has($"  capacity: {t}");
+                Has($"  m_Space: {(s == "World" ? 1 : 0)}");
+                Has("  sort: 2", 2);
+                Has("  integration: 1");
+                Has("  ageParticles: 0");
+            }
+        }
+
         // URP's blend factors per mode, as the import sets up each output's material from the
         // template's _Surface/_Blend: Modulate and Mod2X are URP's Multiply (DstColor, Zero).
         static (BlendMode src, BlendMode dst, int zWrite) Expected(string mode) => mode switch

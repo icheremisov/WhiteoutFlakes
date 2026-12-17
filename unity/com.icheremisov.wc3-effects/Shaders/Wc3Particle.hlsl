@@ -26,28 +26,10 @@ void Wc3ParticleFrag_float(UnityTexture2D tex, float2 uv, float3 rgb, float alph
 
     clip(src.a - (mode == 2.0 ? 192.0 / 255.0 : 4.0 / 255.0));
 
-    if (mode == 1.0)
-    {
-        // One One under the material's Additive (SrcAlpha One) with alpha 1.
-        Color = Wc3ToLinear(gammaB + src.rgb * src.a) - Wc3ToLinear(gammaB);
-        Alpha = 1.0;
-    }
-    else if (mode == 3.0)
-    {
-        // DstColor Zero; alpha 1 keeps URP's Multiply lerp(1, c, a) at c.
-        Color = Wc3ToLinear(src.rgb);
-        Alpha = 1.0;
-    }
-    else if (mode == 4.0)
-    {
-        Color = Wc3ToLinear(2.0 * src.rgb);
-        Alpha = 1.0;
-    }
-    else
-    {
-        Color = Wc3ToLinear(src.rgb);
-        Alpha = src.a;
-    }
+    // Additive, Modulate and Mod2X write alpha 1: the material's Additive is SrcAlpha One and
+    // its Multiply is lerp(1, c, a), so the colour alone must carry the mode.
+    Color = Wc3ModeColor(src.rgb, src.a, gammaB, mode == 1.0, mode == 4.0);
+    Alpha = mode == 1.0 || mode >= 3.0 ? 1.0 : src.a;
 }
 
 #endif

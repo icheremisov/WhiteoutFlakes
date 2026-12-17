@@ -19,18 +19,28 @@ float3 Wc3ToGamma(float3 l)
     return lerp(hi, l * 12.92, step(l, 0.0031308));
 }
 
-// What a layer writes for gamma source colour `src` of alpha `a`:
+// The linear colour a layer or particle writes for gamma source colour `src` of alpha `a`:
 //  Opaque, AlphaKey, Blend, Modulate — lin(src), under One Zero, SrcAlpha OneMinusSrcAlpha or DstColor Zero;
-//  Add (WC3_ADDITIVE_EMU) — lin(b + src·a) − lin(b) under One One, exact over a background of gamma b;
-//  Modulate2X (WC3_MOD2X) — lin(2·src) under DstColor Zero, above 1, so the target must be HDR.
+//  Add — lin(b + src·a) − lin(b) under One One, exact over a background of gamma b;
+//  Modulate2X — lin(2·src) under DstColor Zero, above 1, so the target must be HDR.
+float3 Wc3ModeColor(float3 src, float a, float b, bool additive, bool mod2x)
+{
+    if (additive)
+        return Wc3ToLinear(b + src * a) - Wc3ToLinear(b);
+    if (mod2x)
+        return Wc3ToLinear(2 * src);
+    return Wc3ToLinear(src);
+}
+
+// A layer picks its mode by keyword (WC3_ADDITIVE_EMU, WC3_MOD2X).
 float4 Wc3LayerOutput(float3 src, float a, float b)
 {
 #if defined(WC3_ADDITIVE_EMU)
-    return float4(Wc3ToLinear(b + src * a) - Wc3ToLinear(b), a);
+    return float4(Wc3ModeColor(src, a, b, true, false), a);
 #elif defined(WC3_MOD2X)
-    return float4(Wc3ToLinear(2 * src), a);
+    return float4(Wc3ModeColor(src, a, b, false, true), a);
 #else
-    return float4(Wc3ToLinear(src), a);
+    return float4(Wc3ModeColor(src, a, b, false, false), a);
 #endif
 }
 
