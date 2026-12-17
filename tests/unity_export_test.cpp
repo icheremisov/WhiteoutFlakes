@@ -621,13 +621,27 @@ TEST_CASE("geoset mesh names exist in the fbx", "[unity]") {
 
 TEST_CASE("billboard flags are carried", "[unity]") {
     TempDir temp;
-    ExportedModel(uf::HierarchyEffect(), temp.path);
+    mdx::Model model = uf::HierarchyEffect();
+    // Both bits set: the renderer (BillboardStack) tests the full billboard first.
+    mdx::Bone both;
+    both.node.name = "Both";
+    both.node.objectId = 7;
+    both.node.parentId = 2;
+    both.node.flags = static_cast<mdx::Node::NodeFlag>(static_cast<u32>(mdx::Node::NodeFlag::Billboarded) |
+                                                       static_cast<u32>(mdx::Node::NodeFlag::BillboardedLockZ));
+    both.node.type = mdx::Node::NodeType::Bone;
+    both.geosetId = mdx::Bone::MULTIPLE_GEOSETS;
+    model.bones.push_back(both);
+    model.pivotPoints.push_back(Vector3f{1, 1, 1});
+    ExportedModel(std::move(model), temp.path);
     const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
     const json::Value& nodes = doc.arrayOf("nodes");
     const json::Value* glow = NodeNamed(nodes, "Glow");
     const json::Value* spin = NodeNamed(nodes, "Spin");
     const json::Value* arm = NodeNamed(nodes, "Arm");
-    REQUIRE((glow && spin && arm));
+    const json::Value* bothNode = NodeNamed(nodes, "Both");
+    REQUIRE((glow && spin && arm && bothNode));
+    CHECK(Obj(*bothNode, "billboard").stringOf("mode") == "full");
     CHECK(Obj(*glow, "billboard").stringOf("mode") == "full");
     CHECK(Obj(*spin, "billboard").stringOf("mode") == "lockZ");
     CHECK(Obj(*arm, "billboard").stringOf("mode") == "none");

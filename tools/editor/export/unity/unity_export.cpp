@@ -68,17 +68,18 @@ void ReportUnexportedNodes(const mdx::Model& model, UnityReport& report) {
         report.Add("node", "event " + event.node.name, "not exported in stage 1");
 }
 
-/// `mode` of a node's billboard: a locked axis names itself, else a plain billboard is "full".
+/// `mode` of a node's billboard, in the renderer's order (`BillboardStack`,
+/// mdx_animation.cpp): the full billboard wins over any locked axis.
 const char* BillboardMode(u32 flags) {
     using Flag = mdx::Node::NodeFlag;
     const auto has = [flags](Flag flag) { return (flags & static_cast<u32>(flag)) != 0; };
+    if (has(Flag::Billboarded))
+        return "full";
     if (has(Flag::BillboardedLockX))
         return "lockX";
     if (has(Flag::BillboardedLockY))
         return "lockY";
-    if (has(Flag::BillboardedLockZ))
-        return "lockZ";
-    return has(Flag::Billboarded) ? "full" : "none";
+    return has(Flag::BillboardedLockZ) ? "lockZ" : "none";
 }
 
 json::Value Vec(const Vector3f& v) {
