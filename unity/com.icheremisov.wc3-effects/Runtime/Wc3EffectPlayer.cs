@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using UnityEngine;
 using UnityEngine.Animations;
 using UnityEngine.Playables;
@@ -28,8 +29,6 @@ namespace Wc3Effects
         public string Current => current?.name;
         /// <summary>The playing sequence's index in <see cref="Wc3EffectData.sequences"/>; -1 before the first.</summary>
         public int SequenceIndex { get; private set; } = -1;
-        /// <summary>Changes each time a sequence starts, Birth's hand-over to Stand included.</summary>
-        public int SequenceSerial { get; private set; }
         /// <summary>False once a release has stopped the emitters: after Death, or at once without one.</summary>
         public bool Emitting => !draining;
 
@@ -102,7 +101,10 @@ namespace Wc3Effects
                 Begin(death);
         }
 
-        /// <summary>Moves the clock by <paramref name="seconds"/> and poses the effect. <see cref="Update"/> calls it each frame.</summary>
+        /// <summary>
+        /// Moves the clock by <paramref name="seconds"/>, poses the effect and steps its emitters. <see cref="Update"/>
+        /// calls it each frame; call it at most once a frame, as each call is one <see cref="UnityEngine.VFX.VisualEffect.Simulate"/> step.
+        /// </summary>
         public void Advance(float seconds)
         {
             if (released || !graph.IsValid())
@@ -153,16 +155,17 @@ namespace Wc3Effects
 
         void StepEmitters(float seconds)
         {
-            var spent = true;
-            foreach (var binder in binders)
+            if (seconds <= 0)
+                return;
+            // A drained effect goes on the step after its last particle died, so the particles are gone first.
+            if (draining && (binders.All(b => b == null || b.Spent) || drained >= drainLimit))
             {
-                if (binder == null)
-                    continue;
-                binder.Step(seconds);
-                spent &= binder.Spent;
-            }
-            if (draining && (spent || drained >= drainLimit))
                 Finish();
+                return;
+            }
+            foreach (var binder in binders)
+                if (binder != null)
+                    binder.Step(seconds);
         }
 
         void Drain()
@@ -191,7 +194,6 @@ namespace Wc3Effects
             EnsureGraph();
             current = seq;
             SequenceIndex = Array.IndexOf(data.sequences, seq);
-            ++SequenceSerial;
             if (sequencePlayable.IsValid() && current != null)
             {
                 mixer.DisconnectInput(0);

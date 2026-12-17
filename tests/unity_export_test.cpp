@@ -2734,6 +2734,32 @@ TEST_CASE("pe2 squirt rate holds each key", "[unity]") {
                [](f32) { return 0.0f; });
 }
 
+TEST_CASE("squirt bursts over the viewer's pool are reported", "[unity]") {
+    const auto poolLines = [](const Pe2Export& x) {
+        std::vector<std::string> lines;
+        for (const std::string& line : x.report)
+            if (line.find("particle pool") != std::string::npos)
+                lines.push_back(line);
+        return lines;
+    };
+    // Stand bursts 12, 8, then 12 again while the first lives (1.2 s): 32 alive, the pool
+    // at rate 12 holds 16.
+    TempDir capped;
+    CHECK(poolLines(ExportPe2(uf::Pe2SquirtEffect(), capped.path)) ==
+          std::vector<std::string>{"emitter Burst: squirt bursts keep 32 alive, over the viewer's "
+                                   "particle pool of 16: Unity emits every "
+                                   "burst in full"});
+
+    // One burst of 12 a loop, each gone (0.9 s) before the next: the pool holds 12.
+    using I = mdx::InterpolationType;
+    mdx::Model single = uf::Pe2SquirtEffect();
+    single.particleEmitters2[0].emissionRateTracks =
+        uf::FixtureTrack<f32>(I::Linear, {333, 500, 700}, {0, 12, 0});
+    single.particleEmitters2[0].lifespan = 0.9f;
+    TempDir uncapped;
+    CHECK(poolLines(ExportPe2(single, uncapped.path)).empty());
+}
+
 TEST_CASE("unsorted blend emitters are reported as sorted in Unity", "[unity]") {
     TempDir temp;
     const Pe2Export x = ExportPe2(uf::Pe2BlendEffect(), temp.path);

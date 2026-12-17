@@ -19,8 +19,8 @@ namespace Wc3Effects.Tests
     public class EmitterTests
     {
         const float Step = 1f / 60;
-        // The alive count is read back from the GPU once every 60 frames or so (measured on 6000.6), a
-        // couple of frames late; it has settled when it holds for over two of those periods.
+        // Empirical, on 6000.6: the alive count comes back from the GPU about every 60 frames, a couple of frames
+        // late, so it has settled when it holds for over two of those periods.
         const int SettledFrames = 130;
         const int MaxSettleFrames = 1000;
 
@@ -51,11 +51,9 @@ namespace Wc3Effects.Tests
         static Reference ReadReference(string fx) =>
             JsonUtility.FromJson<Reference>(File.ReadAllText($"Assets/Wc3Fixtures/{fx}/{fx}.reference.json"));
 
-        // Not Pe2SquirtEffect: the viewer clips a burst to a pool it sizes at 1.15 x rate x life span, the template's
-        // tier does not; SquirtBurstsMatchReference checks its bursts.
         static IEnumerable<string> EffectSequences()
         {
-            foreach (var fx in new[] { "Pe2BlendEffect", "Pe2AnimatedEffect", "Pe2GlobalVisibilityEffect" })
+            foreach (var fx in new[] { "Pe2BlendEffect", "Pe2AnimatedEffect", "Pe2SquirtEffect", "Pe2GlobalVisibilityEffect" })
             foreach (var seq in new[] { "Birth", "Stand", "Death" })
                 yield return $"{fx}/{seq}";
         }
@@ -110,8 +108,19 @@ namespace Wc3Effects.Tests
             var emitters = binders.Select(b => expected.emitters.Single(e => e.name == b.Emitter.name)).ToArray();
             var counts = new int[effects.Length];
 
-            // An emitter the export reported as approximated is not held to the reference.
+            // The emitters the export reports the reference does not hold for: Mixed's visibility on two clocks, and
+            // Burst's squirts, past what the viewer's pool keeps.
             var report = File.ReadAllText($"Assets/Wc3Fixtures/{fx}/report.txt");
+            var skip = emitters.Select(e => e.name).Where(name =>
+                report.Contains($"emitter {name}: visibility runs on more than one clock") ||
+                report.Contains($"emitter {name}: squirt bursts keep")).ToArray();
+            var expectedSkip = fx switch
+            {
+                "Pe2GlobalVisibilityEffect" => new[] { "Mixed" },
+                "Pe2SquirtEffect" => new[] { "Burst" },
+                _ => Array.Empty<string>(),
+            };
+            CollectionAssert.AreEquivalent(expectedSkip, skip, "reported emitters");
             var failures = new List<string>();
             var checks = 0;
             var steps = emitters[0].aliveMean.Length;
@@ -124,7 +133,7 @@ namespace Wc3Effects.Tests
                 yield return Settle(effects, counts);
                 for (var j = 0; j < effects.Length; j++)
                 {
-                    if (report.Contains($"emitter {emitters[j].name}: visibility runs on more than one clock"))
+                    if (skip.Contains(emitters[j].name))
                         continue;
                     var mean = emitters[j].aliveMean[k];
                     ++checks;
@@ -133,7 +142,7 @@ namespace Wc3Effects.Tests
                 }
             }
             Object.Destroy(player.gameObject);
-            Assert.Greater(checks, 0);
+            Assert.AreEqual(skip.Length == emitters.Length, checks == 0, "checks");
             Assert.IsEmpty(failures, string.Join("\n", failures));
             LogAssert.NoUnexpectedReceived();
         }
@@ -206,9 +215,10 @@ namespace Wc3Effects.Tests
             Assert.AreEqual(0, released);
             Assert.Greater(binders.Sum(b => b.Effect.aliveParticleCount), 0, "no particles alive when Death ended");
 
-            // Then no more are born, and the effect goes when the last one dies.
+            // Then no more are born; once every emitter is spent its particles are gone, and the next step
+            // destroys the effect.
             var drained = (deathSteps * Step) - death.length;
-            for (var k = 0; k < 600 && go != null; k++)
+            for (var k = 0; k < 600 && !binders.All(b => b.Spent); k++)
             {
                 foreach (var b in binders)
                     Assert.AreEqual(0f, b.Effect.GetFloat("Wc3Rate"), $"{b.name} still emits after Death");
@@ -217,12 +227,64 @@ namespace Wc3Effects.Tests
                 yield return null;
                 m_Camera.Render();
             }
-            Assert.IsTrue(go == null, "never destroyed");
+            Assert.IsTrue(go != null, "destroyed before every emitter was spent");
+            Assert.IsTrue(binders.All(b => b.Spent), "never spent");
+            // Not before the last particle born at Death's end has died, and well before the lifeSpan + 0.5 s cap.
+            Assert.GreaterOrEqual(drained, lifeSpan - 2 * Step, "spent with particles alive");
+            Assert.LessOrEqual(drained, lifeSpan + 2 * Step, "spent late");
+            var counts = new int[binders.Length];
+            yield return Settle(binders.Select(b => b.Effect).ToArray(), counts);
+            Assert.AreEqual(0, counts.Sum(), "spent with particles alive");
+            Assert.AreEqual(0, released);
+
+            player.Advance(Step);
+            yield return null;
+            Assert.IsTrue(go == null, "not destroyed once spent");
             Assert.AreEqual(1, released);
-            // Not before the last particle born at Death's end has died, and on the alive count, before the
-            // lifeSpan + 0.5 s cap; the slack is the GPU readback's few frames.
-            Assert.GreaterOrEqual(drained, lifeSpan - 2 * Step, "destroyed with particles alive");
-            Assert.LessOrEqual(drained, lifeSpan + 0.25f, "destroyed by the cap, not by the alive count");
+        }
+
+        // The actor keeps the squirt edge across sequences: a rate already up at the end of one sequence does
+        // not burst again at the next one's start, and one rising there does, on its first step.
+        [UnityTest]
+        public IEnumerator SquirtEdgeCarriesAcrossSequences()
+        {
+            var player = Spawn("Pe2SquirtEffect");
+            player.autoStand = false;
+            var binder = player.GetComponentInChildren<Wc3EmitterBinder>();
+            // A copy of the data with Birth's rate held at 0 and Stand's and Death's at 12 from their first key.
+            var data = Object.Instantiate(binder.Data);
+            var stand = Array.FindIndex(data.sequences, s => s.name == "Stand");
+            var death = Array.FindIndex(data.sequences, s => s.name == "Death");
+            var birth = Array.FindIndex(data.sequences, s => s.name == "Birth");
+            data.emitters[binder.Index].sequences[birth].rate = AnimationCurve.Constant(0, 1, 0);
+            data.emitters[binder.Index].sequences[stand].rate = AnimationCurve.Constant(0, 1, 12);
+            data.emitters[binder.Index].sequences[death].rate = AnimationCurve.Constant(0, 1, 12);
+            var so = new SerializedObject(binder);
+            so.FindProperty("data").objectReferenceValue = data;
+            so.ApplyModifiedPropertiesWithoutUndo();
+
+            var step = 0;
+            var bursts = new List<(int step, int count)>();
+            binder.Squirted += count => bursts.Add((step, count));
+            IEnumerator Run(int steps)
+            {
+                for (var k = 0; k < steps; k++, step++)
+                {
+                    player.Advance(Step);
+                    yield return null;
+                }
+            }
+            player.Play("Birth");
+            yield return Run(10);
+            player.Play("Stand");
+            yield return Run(10);
+            player.Play("Death");
+            yield return Run(10);
+            Object.Destroy(player.gameObject);
+            Object.Destroy(data);
+
+            // Birth at 0, then Stand at 12 from its first step: one burst there; Death keeps 12, no edge.
+            CollectionAssert.AreEqual(new[] { (10, 12) }, bursts);
         }
 
 

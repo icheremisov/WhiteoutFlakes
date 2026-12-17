@@ -49,10 +49,10 @@ namespace Wc3Effects
 
         Wc3EffectPlayer player;
         VFXEventAttribute squirt;
-        // The squirt edge (particle_squirt.h SquirtEdge): last step's rate, and whether there was one.
+        // The squirt edge (particle_squirt.h SquirtEdge): last step's rate, and whether there was one. Kept across
+        // sequences, as the actor keeps its pe2State.
         float lastRate;
         bool edgeValid;
-        int sequenceSerial = -1;
         // Seconds of steps since the last one that could spawn.
         float quiet = float.PositiveInfinity;
 
@@ -72,14 +72,6 @@ namespace Wc3Effects
             if (player == null && (player = GetComponentInParent<Wc3EffectPlayer>()) == null)
                 return;
             dt = Mathf.Min(dt, MaxStep);
-
-            // As the actor: a new sequence starts the edge afresh.
-            if (sequenceSerial != player.SequenceSerial)
-            {
-                sequenceSerial = player.SequenceSerial;
-                edgeValid = false;
-                lastRate = 0;
-            }
 
             var rate = Evaluate(emitter, p => p.rate, 0);
             var visible = Evaluate(emitter, p => p.visible, 1) > 0;
@@ -129,8 +121,7 @@ namespace Wc3Effects
             return own != null && own.length > 0 ? own.Evaluate(Ms(player.Time)) : fallback;
         }
 
-        // The viewer's clock counts whole milliseconds, as the keys do: a stepped key at 0.167 s is reached
-        // on the frame whose clock reads 167 ms, where 10/60 s falls just short of it.
+        // The viewer runs on lround'ed whole ms, so 10/60 s (166.67 ms) reads as 167 ms and reaches a key at 0.167 s.
         static float Ms(float seconds) => Mathf.Round(seconds * 1000) / 1000;
     }
 }

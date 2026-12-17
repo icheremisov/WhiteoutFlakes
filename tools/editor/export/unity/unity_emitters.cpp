@@ -6,7 +6,9 @@
 #include "io/mdx_animation.h"
 #include "io/mdx_model_adapter.h"
 #include "renderer/bls/bls_mat_params.h"
+#include "renderer/particle/base/particle_constants.h"
 #include "renderer/particle/base/particle_curve.h"
+#include "renderer/particle/base/particle_squirt.h"
 #include "renderer/particle/output/particle_material.h"
 #include "renderer/particle/particle_adapters.h"
 #include "whiteout/flakes/pose_request.h"
@@ -167,6 +169,27 @@ json::Value Vec3(const Vector3f& v) {
     return Vec({v.x, v.y, v.z});
 }
 
+// The most particles a squirt emitter's bursts keep alive at once in one clip: SquirtEdge's
+// bursts of (int)rate along the held rate keys, a looping clip twice over.
+u32 SquirtPeak(const UnityCurve& rate, f32 length, bool loop, f32 lifeSpan) {
+    std::vector<std::pair<f32, u32>> bursts;
+    particle::SquirtEdgeState edge;
+    for (u32 pass = 0; pass < (loop ? 2u : 1u); ++pass)
+        for (const UnityKey& key : rate)
+            if (particle::SquirtEdge(key.value, edge) && key.value >= 1.0f)
+                bursts.emplace_back(static_cast<f32>(pass) * length + key.time,
+                                    static_cast<u32>(key.value));
+    u32 peak = 0;
+    for (usize j = 0; j < bursts.size(); ++j) {
+        u32 alive = 0;
+        for (usize k = 0; k <= j; ++k)
+            if (bursts[j].first - bursts[k].first < lifeSpan)
+                alive += bursts[k].second;
+        peak = std::max(peak, alive);
+    }
+    return peak;
+}
+
 json::Value ParamsJson(const UnityEmitterParamCurves& p) {
     json::Value out = json::Value::object();
     const std::pair<const char*, const UnityCurve*> named[] = {
@@ -258,6 +281,7 @@ std::vector<UnityEmitter> BuildEmitters(const io::MdxModelAdapter& adapter, cons
     }
     const bool anyOnClip = std::find(onClip.begin(), onClip.end(), true) != onClip.end();
     const std::vector<UnityCurve> held = VisibleCurves(adapter, 0, 0, 0, true, std::vector<bool>(out.size(), true));
+    std::vector<u32> squirtPeak(out.size(), 0);
 
     // The kept sequences, in `BakeSequences`' order.
     for (u32 q = 0; q < model.sequences.size(); ++q) {
@@ -296,6 +320,12 @@ std::vector<UnityEmitter> BuildEmitters(const io::MdxModelAdapter& adapter, cons
                 }
             }
             curves.visible = onClip[i] ? std::move(visible[i]) : held[i];
+            if (out[i].squirt && !zero)
+                squirtPeak[i] =
+                    std::max(squirtPeak[i],
+                             SquirtPeak(curves.rate, (w.endMs - w.startMs) / 1000.0f,
+                                        !mdx::hasFlag(seq.flags, mdx::Sequence::Flag::NonLooping),
+                                        out[i].lifeSpan));
             out[i].sequences.push_back(std::move(curves));
         }
     }
@@ -328,8 +358,21 @@ std::vector<UnityEmitter> BuildEmitters(const io::MdxModelAdapter& adapter, cons
         }
     }
 
-    for (UnityEmitter& e : out) {
+    for (usize i = 0; i < out.size(); ++i) {
+        UnityEmitter& e = out[i];
         e.tier = CapacityTier(CapacityNeed(e, 0));
+        // The viewer sizes its pool from the rate (Emitter2::Sync) and drops a burst's particles
+        // past it.
+        f32 maxRate = 0.0f;
+        for (const UnityEmitterParamCurves& clip : e.sequences)
+            for (const UnityKey& key : clip.rate)
+                maxRate = std::max(maxRate, key.value);
+        const u32 pool = static_cast<u32>(particle::kPoolHeadroom * maxRate * e.lifeSpan);
+        if (squirtPeak[i] > pool)
+            report.Add("emitter", e.name,
+                       "squirt bursts keep " + std::to_string(squirtPeak[i]) +
+                           " alive, over the viewer's particle pool of " + std::to_string(pool) +
+                           ": Unity emits every burst in full");
         if (!e.sort && e.blend == "Blend")
             report.Add("emitter", e.name, "sorted by distance in Unity, unsorted in Warcraft III");
     }
