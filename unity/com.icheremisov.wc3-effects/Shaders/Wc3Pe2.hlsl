@@ -92,6 +92,8 @@ float Wc3Pe2Cell(float u, float3 life, float3 decay, float mid)
 
 #ifndef WC3_PE2_NO_VFX_ATTRIBUTES
 
+// A context whose blocks never draw a random has no seed; there the birth is left out.
+#ifdef VFX_USE_SEED_CURRENT
 // The WC3 birth: a point on the width x length plane, a cone velocity, and a sub-step age.
 // The parameter is named `attributes` because VFXRAND expands to Rand(attributes.seed).
 // VFXRAND is [0,1); the renderer's reals_ draw is [-1,1]. dt is the frame's step: VFX
@@ -118,6 +120,7 @@ void Wc3Pe2Birth(inout VFXAttributes attributes, float speed, float variation, f
     attributes.velocity = Wc3ToUnity(float3(vx, vy, vz));
     attributes.age = ageJitter ? dt * VFXRAND : 0.0;
 }
+#endif
 
 // Semi-implicit Euler with the quadratic position term; WC3 gravity pulls along -Z, which is
 // Unity -Y, in the system's space.
