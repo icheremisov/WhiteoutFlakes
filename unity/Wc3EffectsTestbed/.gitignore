@@ -1,1 +1,8 @@
 Assets/Wc3Fixtures/
+Library/
+Temp/
+Logs/
+UserSettings/
+obj/
+*.csproj
+*.sln
