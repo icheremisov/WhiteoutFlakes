@@ -293,8 +293,8 @@ TEST_CASE("handedness flips", "[unity]") {
                       z.x * (x.y * y.z - y.y * x.z);
     CHECK(det == Approx(-1.0f));
 
-    const UnitySpace space;
-    const float k = 1.0f / 128.0f;
+    const UnitySpace space{UnityExportOptions{}.unitScale};
+    const float k = space.unitScale;
     const Vector3f px = ToUnityPosition(space, {1, 0, 0});
     const Vector3f py = ToUnityPosition(space, {0, 1, 0});
     const Vector3f pz = ToUnityPosition(space, {0, 0, 1});
@@ -313,7 +313,7 @@ TEST_CASE("decompose round-trips", "[unity]") {
     std::mt19937 rng(99);
     std::uniform_real_distribution<float> pos(-300.0f, 300.0f);
     std::uniform_real_distribution<float> scl(0.1f, 10.0f);
-    const UnitySpace space;
+    const UnitySpace space{UnityExportOptions{}.unitScale};
     for (int i = 0; i < 1000; ++i) {
         const Vector3f t{pos(rng), pos(rng), pos(rng)};
         const Quaternion r = RandomUnit(rng);
@@ -330,5 +330,48 @@ TEST_CASE("decompose round-trips", "[unity]") {
         CHECK(trs.s.z == Approx(wantS.z).epsilon(1e-4));
         CHECK(AngleDeg(trs.r, ToUnityRotation(r)) < 0.05f);
         CHECK(trs.shear < 1e-5f);
+    }
+}
+
+TEST_CASE("decompose mirrored matrices", "[unity]") {
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<float> pos(-300.0f, 300.0f);
+    std::uniform_real_distribution<float> scl(0.1f, 10.0f);
+    const UnitySpace space{UnityExportOptions{}.unitScale};
+    // Unity = basis * WC3, rows of the basis.
+    const float basis[3][3] = {{0, -1, 0}, {0, 0, 1}, {1, 0, 0}};
+    for (int i = 0; i < 1000; ++i) {
+        const Vector3f t{pos(rng), pos(rng), pos(rng)};
+        const Quaternion r = RandomUnit(rng);
+        Vector3f s{scl(rng), scl(rng), scl(rng)};
+        // One negative component, or all three.
+        const int axis = i % 3;
+        if (i % 2 == 0) {
+            s.x = -s.x;
+            s.y = -s.y;
+            s.z = -s.z;
+        } else {
+            (axis == 0 ? s.x : axis == 1 ? s.y : s.z) *= -1;
+        }
+        const Matrix44f m = io::Vec3QuatScaleToMatrix44f(t, r, s, {0, 0, 0});
+        const UnityTrs trs = DecomposeToUnity(space, m);
+
+        // Expected: basis * A * basis^T with A the column-vector linear part.
+        float a[3][3], e[3][3] = {};
+        for (int p = 0; p < 3; ++p)
+            for (int q = 0; q < 3; ++q) a[p][q] = m.data[q][p];
+        for (int p = 0; p < 3; ++p)
+            for (int q = 0; q < 3; ++q)
+                for (int u = 0; u < 3; ++u)
+                    for (int v = 0; v < 3; ++v) e[p][q] += basis[p][u] * a[u][v] * basis[q][v];
+        // Got: rotation matrix of the quaternion times diag(s).
+        const Matrix44f rot = Matrix44f::rotation(trs.r);
+        const float sv[3] = {trs.s.x, trs.s.y, trs.s.z};
+        for (int p = 0; p < 3; ++p)
+            for (int q = 0; q < 3; ++q) CHECK(rot.data[p][q] * sv[q] == Approx(e[p][q]).margin(1e-4));
+        const Vector3f wantT = ToUnityPosition(space, t);
+        CHECK(trs.t.x == Approx(wantT.x).margin(1e-4));
+        CHECK(trs.t.y == Approx(wantT.y).margin(1e-4));
+        CHECK(trs.t.z == Approx(wantT.z).margin(1e-4));
     }
 }

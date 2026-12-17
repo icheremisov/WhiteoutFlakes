@@ -11,8 +11,8 @@
 namespace whiteout::flakes::tools::unity_export {
 
 struct UnitySpace {
-    /// Unity metres per Warcraft III unit.
-    f32 unitScale = 1.0f / 128.0f;
+    /// Unity metres per Warcraft III unit; take it from `UnityExportOptions`.
+    f32 unitScale;
 };
 
 /// (x, y, z) -> (-y, z, x) * unitScale.
