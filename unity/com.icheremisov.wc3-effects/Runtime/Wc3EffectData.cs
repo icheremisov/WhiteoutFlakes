@@ -49,6 +49,13 @@ namespace Wc3Effects
             public float fovVertical;
             public float near;
             public float far;
+
+            /// <summary>Radians at <paramref name="aspect"/> (width / height); <c>Camera.fieldOfView</c> takes it in degrees.</summary>
+            public float VerticalFov(float aspect) => hasFovVertical ? fovVertical : VerticalFov(fovDiagonal, aspect);
+
+            /// <summary>The viewer's <c>Camera::VerticalFovAt</c> for a diagonal field of view: it narrows as the view widens.</summary>
+            public static float VerticalFov(float fovDiagonal, float aspect) =>
+                2 * Mathf.Atan(Mathf.Tan(0.5f * fovDiagonal / Mathf.Sqrt(aspect * aspect + 1)));
         }
 
         public float unitScale;
