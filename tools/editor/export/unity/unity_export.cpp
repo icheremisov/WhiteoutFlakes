@@ -10,6 +10,7 @@
 
 #include "io/mdx_model_adapter.h"
 #include "io/wem/wem_import.h"
+#include "renderer/assets/team_swatch.h"
 #include "whiteout/flakes/util/path_utf8.h"
 #include "whiteout/flakes/util/team_glow_data.h"
 
@@ -17,8 +18,11 @@
 #include <whiteout/models/gltf/json.h>
 #include <whiteout/models/wem/fbx_converter.h>
 
+#include <algorithm>
 #include <fstream>
 #include <iterator>
+#include <map>
+#include <set>
 
 namespace whiteout::flakes::tools::unity_export {
 
@@ -123,26 +127,25 @@ json::Value NodesJson(const UnityNodeTable& table) {
     return nodes;
 }
 
-/// Replaceable 1 or 2 in @p team's colour: the viewer's 4x4 swatch, or its decoded glow.
-::whiteout::textures::Texture TeamTexture(u32 replaceableId, const std::array<u8, 3>& team) {
+/// Replaceable 1 or 2 in @p team's colour as the viewer bakes it: its 4x4
+/// swatch, or its decoded glow.
+EncodedTexture TeamPng(u32 replaceableId, const std::array<u8, 3>& team) {
     using ::whiteout::textures::PixelFormat;
     using ::whiteout::textures::Texture;
-    if (replaceableId == 2) {
-        i32 w = 0, h = 0;
-        const std::vector<u8> pixels = io::DecodeTeamGlow(team[0], team[1], team[2], w, h);
-        Texture out = Texture::create2D(PixelFormat::RGBA8, static_cast<u32>(w), static_cast<u32>(h), 1);
-        std::copy(pixels.begin(), pixels.end(), out.mipData(0).begin());
-        return out;
+    renderer::assets::TeamTexturePixels baked;
+    if (replaceableId == 2)
+        baked.pixels = io::DecodeTeamGlow(team[0], team[1], team[2], baked.width, baked.height);
+    else
+        baked = renderer::assets::BakeTeamColorSwatch(team[0], team[1], team[2]);
+    // The renderer binds nothing for a glow that does not decode.
+    if (baked.width <= 0 || baked.height <= 0 || baked.pixels.size() < static_cast<usize>(baked.width) * baked.height * 4) {
+        EncodedTexture none;
+        none.problem = "the team glow did not decode";
+        return none;
     }
-    Texture out = Texture::create2D(PixelFormat::RGBA8, 4, 4, 1);
-    const std::span<u8> pixels = out.mipData(0);
-    for (usize p = 0; p + 3 < pixels.size(); p += 4) {
-        pixels[p] = team[0];
-        pixels[p + 1] = team[1];
-        pixels[p + 2] = team[2];
-        pixels[p + 3] = 255;
-    }
-    return out;
+    Texture out = Texture::create2D(PixelFormat::RGBA8, static_cast<u32>(baked.width), static_cast<u32>(baked.height), 1);
+    std::copy_n(baked.pixels.begin(), out.mipData(0).size(), out.mipData(0).begin());
+    return EncodePng(std::move(out), NormalPacking::None);
 }
 
 json::Value GeosetsJson(const UnityNodeTable& table) {
@@ -224,46 +227,71 @@ UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityEx
     const mdx::Model& source = adapter->SourceModel();
     const std::array<u8, 3> team = PlayerColor(options.teamColor);
     json::Value textures = json::Value::array();
-    // Every texture of the model, not only the ones the FBX's materials name:
-    // the layers of the `.wc3fx` read them all, by the model's own index.
+    const auto describe = [&](u32 t) {
+        return t < staged.document->textures.size() ? wem::Describe(staged.document->textures[t])
+                                                    : "texture" + std::to_string(t);
+    };
+    // One image to `textures/`: the source file, the team texture, or a report line.
+    const auto writeImage = [&](const wem::InterchangeImage& image) -> std::string {
+        const u32 replaceable = image.texture < source.textures.size() ? source.textures[image.texture].replaceableId : 0;
+        const std::string from = describe(image.texture);
+        if (replaceable > 2) {
+            report.Add("texture", from,
+                       "replaceable " + std::to_string(replaceable) + ": not resolved; the importer substitutes a fallback");
+            return {};
+        }
+        const EncodedTexture png = replaceable == 0 ? EncodeInterchangeImage(staged, subject.provider, image)
+                                                    : TeamPng(replaceable, team);
+        if (!png) {
+            report.Add("texture", from,
+                       (replaceable == 0 ? "not found or not readable (" + png.problem + ")" : png.problem) +
+                           "; the importer substitutes a fallback");
+            return {};
+        }
+        const std::string relative = std::string(kTextureFolder) + "/" + image.name;
+        if (!WriteFileCreatingDirs(subject.outPath / io::FsPathFromUtf8(relative), png.bytes)) {
+            report.Add("texture", from, "could not write " + relative);
+            return {};
+        }
+        return relative;
+    };
+    // The FBX's images first, under the names the file gives them; replaying
+    // them seeds the naming so the textures it does not use cannot take one.
     wem::InterchangeImageNames names(*staged.document);
+    std::map<u32, std::string> pngOf;
+    for (const wem::InterchangeImage& image : exported.images) {
+        names.nameFor(image.texture, image.channel, image.normalMap);
+        const std::string relative = writeImage(image);
+        if (!relative.empty() && (image.channel == wem::ImageChannel::All || !pngOf.count(image.texture)))
+            pngOf[image.texture] = relative;
+    }
+    // Then every other texture of the model: the layers of the `.wc3fx` read
+    // them all, by the model's own index.
+    std::set<u32> named;
+    for (const wem::InterchangeImage& image : exported.images)
+        named.insert(image.texture);
     for (u32 t = 0; t < source.textures.size(); ++t) {
         const mdx::Texture& texture = source.textures[t];
-        const bool staged_ = t < staged.document->textures.size();
-        const std::string name = staged_ ? names.nameFor(t) : "texture" + std::to_string(t) + ".png";
-        const std::string from = staged_ ? wem::Describe(staged.document->textures[t]) : name;
+        if (!named.count(t)) {
+            wem::InterchangeImage image;
+            image.texture = t;
+            image.name = t < staged.document->textures.size() ? names.nameFor(t) : "texture" + std::to_string(t) + ".png";
+            for (const wem::InterchangeImage& listed : names.images())
+                if (listed.texture == t && listed.channel == wem::ImageChannel::All)
+                    image = listed;
+            const std::string relative = writeImage(image);
+            if (!relative.empty())
+                pngOf[t] = relative;
+        }
         json::Value entry = json::Value::object();
-        EncodedTexture png;
-        if (texture.replaceableId == 0) {
-            for (const wem::InterchangeImage& image : names.images())
-                if (image.texture == t) {
-                    png = EncodeInterchangeImage(staged, subject.provider, image);
-                    break;
-                }
-        } else if (texture.replaceableId == 1 || texture.replaceableId == 2) {
-            png = EncodePng(TeamTexture(texture.replaceableId, team), NormalPacking::None);
-        } else {
-            report.Add("texture", from,
-                       "replaceable " + std::to_string(texture.replaceableId) +
-                           ": not resolved; the importer substitutes a fallback");
-        }
-        if (texture.replaceableId > 2) {
-            // No file: the importer's fallback stands in.
-        } else if (!png) {
-            report.Add("texture", from, "not found or not readable (" + png.problem + "); the importer substitutes a fallback");
-        } else {
-            const std::string relative = std::string(kTextureFolder) + "/" + name;
-            if (WriteFileCreatingDirs(subject.outPath / io::FsPathFromUtf8(relative), png.bytes))
-                entry.set("png", json::Value::string(relative));
-            else
-                report.Add("texture", from, "could not write " + relative);
-        }
+        if (const auto found = pngOf.find(t); found != pngOf.end())
+            entry.set("png", json::Value::string(found->second));
         // The sampler's wrap bits, as SamplerAssetManager::WrapVariant reads them.
         const u32 wrap = static_cast<u32>(texture.flags);
         entry.set("wrapU", json::Value::boolean((wrap & 1u) != 0));
         entry.set("wrapV", json::Value::boolean((wrap & 2u) != 0));
         entry.set("replaceable", json::Value::number(texture.replaceableId));
-        entry.set("source", json::Value::string(from));
+        entry.set("source", json::Value::string(describe(t)));
         textures.push(std::move(entry));
     }
 

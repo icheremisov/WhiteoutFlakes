@@ -1,6 +1,7 @@
 ﻿#include "dbg_print.h"
 #include "model/model_source_utils.h"
 #include "renderer/assets/replaceable_texture_manager.h"
+#include "renderer/assets/team_swatch.h"
 #include "renderer/assets/texture_asset_manager.h"
 #include "renderer/assets/texture_stub.h"
 #include "whiteout/flakes/content_provider.h"
@@ -29,6 +30,20 @@ inline u8 Blue(u32 bgr) noexcept {
     return (u8)((bgr >> 16) & 0xFF);
 }
 } // namespace
+
+TeamTexturePixels BakeTeamColorSwatch(u8 r, u8 g, u8 b, u8 a) {
+    TeamTexturePixels out;
+    out.width = 4;
+    out.height = 4;
+    out.pixels.resize(64);
+    for (i32 j = 0; j < 16; j++) {
+        out.pixels[j * 4 + 0] = r;
+        out.pixels[j * 4 + 1] = g;
+        out.pixels[j * 4 + 2] = b;
+        out.pixels[j * 4 + 3] = a;
+    }
+    return out;
+}
 
 ReplaceableTextureManager::ReplaceableTextureManager(gfx::IGFXDevice& gfx,
                                                      TextureAssetManager& textures)
@@ -197,15 +212,10 @@ void ReplaceableTextureManager::BakeSlot(Actor& mi, i32 textureId, i32 replaceab
     }
     if (replaceableId == 1) {
         // Team color swatch â€” same idea, no IO.
-        st.width = 4;
-        st.height = 4;
-        st.pixels.resize(64);
-        for (i32 j = 0; j < 16; j++) {
-            st.pixels[j * 4 + 0] = r;
-            st.pixels[j * 4 + 1] = g;
-            st.pixels[j * 4 + 2] = b;
-            st.pixels[j * 4 + 3] = 255;
-        }
+        TeamTexturePixels swatch = BakeTeamColorSwatch(r, g, b);
+        st.width = swatch.width;
+        st.height = swatch.height;
+        st.pixels = std::move(swatch.pixels);
         mi.render.stagedDirty = true;
         return;
     }
@@ -335,17 +345,16 @@ gfx::TextureHandle ReplaceableTextureManager::GetSdTeamColorTextureFor(u32 rgba)
     if (it != sdTeamColorByColor_.end())
         return it->second;
 
-    u32 px[16];
-    for (i32 i = 0; i < 16; ++i)
-        px[i] = rgba;
+    const TeamTexturePixels swatch =
+        BakeTeamColorSwatch((u8)(rgba & 0xFF), (u8)((rgba >> 8) & 0xFF), (u8)((rgba >> 16) & 0xFF), (u8)(rgba >> 24));
     auto h = gfx_.CreateTexture(
         {
-            .width = 4,
-            .height = 4,
+            .width = swatch.width,
+            .height = swatch.height,
             .format = gfx::Format::R8G8B8A8_UNORM,
             .usage = gfx::TextureUsage::ShaderResource,
         },
-        px);
+        swatch.pixels.data());
     sdTeamColorByColor_.emplace(rgba, h);
     return h;
 }

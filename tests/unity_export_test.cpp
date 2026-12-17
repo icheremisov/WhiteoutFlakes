@@ -16,6 +16,9 @@
 #include "export/unity/unity_space.h"
 #include "io/mdx_animation.h"
 #include "io/mdx_eval_math.h"
+#include "renderer/assets/replaceable_texture_manager.h"
+#include "renderer/assets/team_swatch.h"
+#include "renderer/assets/texture_asset_manager.h"
 #include "renderer/bls/bls_frame.h"
 #include "renderer/bls/bls_mat_params.h"
 #include "unity_curve_eval.h"
@@ -27,6 +30,7 @@
 #include <whiteout/models/fbx/fbx.h>
 #include <whiteout/models/gltf/json.h>
 #include <whiteout/textures/png/parser.h>
+#include <whiteout/textures/png/writer.h>
 
 #include <algorithm>
 #include <chrono>
@@ -1643,6 +1647,187 @@ TEST_CASE("layer textures pair with the written files", "[unity]") {
     CHECK(image->mipData(0)[2] == 3);
     CHECK(textures.at(8).numberOf("replaceable") == 2);
     CHECK(fs::exists(temp.path / io::FsPathFromUtf8(textures.at(8).stringOf("png"))));
+}
+
+namespace {
+
+std::vector<u8> ColourPng(u8 r, u8 g, u8 b) {
+    textures::Texture texture = textures::Texture::create2D(textures::PixelFormat::RGBA8, 4, 4, 1);
+    const std::span<u8> pixels = texture.mipData(0);
+    for (usize p = 0; p < pixels.size(); p += 4) {
+        pixels[p] = r;
+        pixels[p + 1] = g;
+        pixels[p + 2] = b;
+        pixels[p + 3] = 255;
+    }
+    return textures::png::Writer().write(texture);
+}
+
+std::array<u8, 3> FirstPixel(const fs::path& png) {
+    const std::string bytes = ReadText(png);
+    const std::optional<textures::Texture> image =
+        textures::png::Parser().parse({reinterpret_cast<const u8*>(bytes.data()), bytes.size()});
+    REQUIRE(image.has_value());
+    REQUIRE(image->mipData(0).size() >= 3);
+    return {image->mipData(0)[0], image->mipData(0)[1], image->mipData(0)[2]};
+}
+
+/// The file the FBX's diffuse texture names for the mesh @p mesh: Model -> Material -> Texture -> Video.
+std::string FbxFileOfMesh(const fbx::File& file, const std::string& mesh) {
+    const fbx::Node* objects = file.find("Objects");
+    const fbx::Node* connections = file.find("Connections");
+    REQUIRE(objects != nullptr);
+    REQUIRE(connections != nullptr);
+    std::map<i64, const fbx::Node*> byId;
+    i64 model = 0;
+    for (const fbx::Node& node : objects->children) {
+        byId[node.properties.at(0).integer] = &node;
+        const std::string& full = node.properties.at(1).text;
+        if (node.name == "Model" && full.substr(0, full.find('\0')) == mesh)
+            model = node.properties.at(0).integer;
+    }
+    REQUIRE(model != 0);
+    const auto childOf = [&](i64 parent, const char* kind) -> i64 {
+        for (const fbx::Node& c : connections->children) {
+            const i64 child = c.properties.at(1).integer;
+            if (c.properties.at(2).integer == parent && byId.count(child) && byId[child]->name == kind)
+                return child;
+        }
+        return 0;
+    };
+    const i64 material = childOf(model, "Material");
+    REQUIRE(material != 0);
+    const i64 texture = childOf(material, "Texture");
+    REQUIRE(texture != 0);
+    const i64 video = childOf(texture, "Video");
+    REQUIRE(video != 0);
+    const fbx::Node* name = byId[video]->child("RelativeFilename");
+    REQUIRE(name != nullptr);
+    return name->properties.at(0).text;
+}
+
+} // namespace
+
+TEST_CASE("fbx images and the wc3fx textures name the same files", "[unity]") {
+    // Two `fire.blp` from different folders; the FBX meets the second first.
+    mdx::Model model = uf::QuadEffect(2);
+    model.textures[0].fileName = "A\\fire.blp";
+    model.textures[1].fileName = "B\\fire.blp";
+    model.materials[0].layers.resize(1);
+    model.materials[0].layers[0].textureId = 1;
+    mdx::Material second = model.materials[0];
+    second.layers[0].textureId = 0;
+    model.materials.push_back(second);
+    mdx::Geoset other = model.geosets[0];
+    other.materialId = 1;
+    model.geosets.push_back(std::move(other));
+    const std::array<std::array<u8, 3>, 2> colours = {{{250, 10, 10}, {10, 10, 250}}};
+
+    TempDir temp;
+    Exported e(model);
+    e.provider.files["A\\fire.blp"] = ColourPng(colours[0][0], colours[0][1], colours[0][2]);
+    e.provider.files["B\\fire.blp"] = ColourPng(colours[1][0], colours[1][1], colours[1][2]);
+    const UnityExportResult result = Export(e, temp.path);
+    INFO(result.error);
+    REQUIRE(result.ok);
+    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value& textures = doc.arrayOf("textures");
+    const json::Value& geosets = doc.arrayOf("geosets");
+    REQUIRE(textures.size() == 2);
+    REQUIRE(geosets.size() == 2);
+    const fbx::File file = ReadFbx(temp.path / "quad.fbx");
+    for (usize g = 0; g < 2; ++g) {
+        INFO("geoset " << g);
+        const u32 t = model.materials[model.geosets[g].materialId].layers[0].textureId;
+        const std::string fbxName = FbxFileOfMesh(file, geosets.at(g).stringOf("mesh"));
+        CHECK(textures.at(t).stringOf("png") == std::string("textures/") + fbxName);
+        CHECK(FirstPixel(temp.path / "textures" / io::FsPathFromUtf8(fbxName)) == colours[t]);
+    }
+}
+
+namespace {
+
+/// A device that only records texture uploads, for the viewer's swatch path.
+class RecordingDevice final : public gfx::IGFXDevice {
+public:
+    struct Upload {
+        gfx::TextureDesc desc;
+        std::vector<u8> pixels;
+    };
+    std::vector<Upload> uploads;
+
+    gfx::TextureHandle CreateTexture(const gfx::TextureDesc& desc, const void* initialPixels) override {
+        Upload upload{desc, {}};
+        if (initialPixels != nullptr) {
+            const u8* bytes = static_cast<const u8*>(initialPixels);
+            upload.pixels.assign(bytes, bytes + static_cast<usize>(desc.width) * desc.height * 4);
+        }
+        uploads.push_back(std::move(upload));
+        return static_cast<gfx::TextureHandle>(uploads.size());
+    }
+    gfx::BufferHandle CreateBuffer(const gfx::BufferDesc&, const void*) override { return {}; }
+    gfx::ShaderHandle CreateShader(gfx::ShaderStage, const void*, usize) override { return {}; }
+    gfx::PipelineHandle CreateGraphicsPipeline(const gfx::GraphicsPipelineDesc&) override { return {}; }
+    gfx::PipelineHandle CreateComputePipeline(const gfx::ComputePipelineDesc&) override { return {}; }
+    gfx::SamplerHandle CreateSampler(const gfx::SamplerDesc&) override { return {}; }
+    void Destroy(gfx::BufferHandle) override {}
+    void Destroy(gfx::TextureHandle) override {}
+    void Destroy(gfx::ShaderHandle) override {}
+    void Destroy(gfx::PipelineHandle) override {}
+    void Destroy(gfx::SamplerHandle) override {}
+    void UpdateBuffer(gfx::BufferHandle, const void*, usize) override {}
+    void* MapBuffer(gfx::BufferHandle) override { return nullptr; }
+    void UnmapBuffer(gfx::BufferHandle) override {}
+    gfx::SwapChainHandle CreateSwapChain(void*, i32, i32, gfx::Format) override { return {}; }
+    void ResizeSwapChain(gfx::SwapChainHandle, i32, i32) override {}
+    void DestroySwapChain(gfx::SwapChainHandle) override {}
+    void Present(gfx::SwapChainHandle) override {}
+    void WaitIdle() override {}
+    gfx::TextureHandle GetSwapChainBackBuffer(gfx::SwapChainHandle) override { return {}; }
+    gfx::TextureHandle GetSwapChainBackBufferLinear(gfx::SwapChainHandle) override { return {}; }
+    gfx::Format GetSwapChainFormat(gfx::SwapChainHandle) const override { return gfx::Format::R8G8B8A8_UNORM; }
+    gfx::TextureHandle CreateColorTarget(i32, i32, gfx::Format) override { return {}; }
+    gfx::TextureHandle CreateDepthTarget(i32, i32, gfx::Format) override { return {}; }
+    bool IsTextureSrgb(gfx::TextureHandle) const override { return false; }
+    gfx::IGFXCommandList* GetImmediateContext() override { return nullptr; }
+    GfxApi GetApi() const override { return GfxApi::D3D11; }
+    const char* GetDeviceName() const override { return "recording"; }
+    gfx::Format PreferredDepthStencilFormat() const override { return gfx::Format::D32_FLOAT; }
+};
+
+} // namespace
+
+TEST_CASE("the team swatch helper is what the viewer bakes and uploads", "[unity]") {
+    namespace assets = ::whiteout::flakes::renderer::assets;
+    RecordingDevice device;
+    assets::TextureAssetManager textureAssets(device);
+    assets::ReplaceableTextureManager replaceables(device, textureAssets);
+    u32 handle = 0;
+    for (const std::array<u8, 3>& c : {std::array<u8, 3>{255, 3, 3}, std::array<u8, 3>{0, 66, 255}, std::array<u8, 3>{12, 200, 77}}) {
+        INFO(int(c[0]) << "," << int(c[1]) << "," << int(c[2]));
+        const assets::TeamTexturePixels swatch = assets::BakeTeamColorSwatch(c[0], c[1], c[2]);
+
+        // The staged path (BakeSlot).
+        renderer::model::Actor actor;
+        actor.handle = ++handle; // its own slot entry, not a respawn of the last
+        actor.SetTeamColor(c[0], c[1], c[2]);
+        replaceables.RegisterModelSlot(actor, 0, 1);
+        const auto& staged = actor.render.stagedTextures.at(0);
+        CHECK(staged.width == swatch.width);
+        CHECK(staged.height == swatch.height);
+        CHECK(staged.pixels == swatch.pixels);
+
+        // The SD upload path, with the alpha its only caller ORs in.
+        const u32 rgba = u32(c[0]) | (u32(c[1]) << 8) | (u32(c[2]) << 16) | 0xFF000000u;
+        const usize before = device.uploads.size();
+        replaceables.GetSdTeamColorTextureFor(rgba);
+        REQUIRE(device.uploads.size() == before + 1);
+        const RecordingDevice::Upload& upload = device.uploads.back();
+        CHECK(upload.desc.width == swatch.width);
+        CHECK(upload.desc.height == swatch.height);
+        CHECK(upload.desc.format == gfx::Format::R8G8B8A8_UNORM);
+        CHECK(upload.pixels == swatch.pixels);
+    }
 }
 
 TEST_CASE("an unresolved replaceable texture is reported without a png", "[unity]") {
