@@ -2434,10 +2434,10 @@ struct Pe2Export {
     std::vector<std::string> report;
 };
 
-Pe2Export ExportPe2(const mdx::Model& model, const fs::path& folder) {
+Pe2Export ExportPe2(const mdx::Model& model, const fs::path& folder, const UnityExportOptions& options = {}) {
     Exported e(model);
     e.provider.files["Textures\\Quad.blp"] = uf::SolidPng();
-    const UnityExportResult result = Export(e, folder);
+    const UnityExportResult result = Export(e, folder, options);
     INFO(result.error);
     REQUIRE(result.ok);
     Pe2Export out;
@@ -2879,50 +2879,62 @@ std::vector<std::string> LinesStartingWith(const std::vector<std::string>& repor
 } // namespace
 
 TEST_CASE("reference alive count equals a hand-driven Emitter2", "[unity]") {
-    io::MdxModelAdapter adapter{uf::Pe2BlendEffect()};
-    std::vector<UnityEmitter> emitters;
-    const ReferenceSet ref = SimulateOne(adapter, emitters);
-    const mdx::Model& model = adapter.SourceModel();
-    REQUIRE(ref.seeds == 1);
-    REQUIRE(ref.sequences.size() == model.sequences.size());
-    for (u32 q = 0; q < model.sequences.size(); ++q) {
-        const mdx::Sequence& seq = model.sequences[q];
-        INFO(seq.name);
-        const i32 start = static_cast<i32>(seq.intervalStart);
-        const i32 len = static_cast<i32>(seq.intervalEnd) - start;
-        const bool loop = !mdx::hasFlag(seq.flags, mdx::Sequence::Flag::NonLooping);
-        const u32 steps = ReferenceSteps(seq, 1.2f);
-        REQUIRE(ref.sequences[q].emitters.size() == emitters.size());
-        for (usize i = 0; i < emitters.size(); ++i) {
-            INFO(emitters[i].name);
-            // One emitter alone in its own service: the reference's emitters must not touch each other.
-            particle::ParticleService service;
-            std::unique_ptr<particle::Emitter2> owned = ReferenceEmitter(adapter, i);
-            particle::Emitter2* em = owned.get();
-            service.AddEmitter(1, 0, std::move(owned));
-            particle::SquirtEdgeState edge;
-            const EmitterReference& r = ref.sequences[q].emitters[i];
-            REQUIRE(r.aliveMean.size() == steps);
-            u32 peak = 0;
-            for (u32 k = 0; k < steps; ++k) {
-                const i32 elapsed = static_cast<i32>(std::lround(k * 1000.0 / 60.0));
-                const ClipRef clip{static_cast<i32>(q), loop ? start + elapsed % len : start + std::min(elapsed, len)};
-                PoseRequest request = PoseRequest::OneClip(clip);
-                request.globalTimeMs = elapsed;
-                const auto ps = adapter.Evaluate(request).particleStates[i];
-                em->ApplyState(ps);
-                if (ps.squirting && particle::SquirtEdge(ps.emissionRate, edge))
-                    em->SetSquirtPending(true);
-                service.Simulate(1.0f / 60.0f);
-                const u32 alive = static_cast<u32>(em->TotalAlive());
-                peak = std::max(peak, alive);
-                CHECK(r.aliveMean[k] == static_cast<f32>(alive));
-                CHECK(r.aliveMin[k] == r.aliveMean[k]);
-                CHECK(r.aliveMax[k] == r.aliveMean[k]);
+    // As the viewer: the clock moves first, so step k evaluates (k+1)/60 s and is labelled so.
+    for (const mdx::Model& source : {uf::Pe2BlendEffect(), uf::Pe2AnimatedEffect()}) {
+        io::MdxModelAdapter adapter{source};
+        std::vector<UnityEmitter> emitters;
+        const ReferenceSet ref = SimulateOne(adapter, emitters);
+        const mdx::Model& model = adapter.SourceModel();
+        REQUIRE(ref.seeds == 1);
+        REQUIRE(ref.sequences.size() == model.sequences.size());
+        std::vector<u32> peaks(emitters.size(), 0);
+        for (u32 q = 0; q < model.sequences.size(); ++q) {
+            const mdx::Sequence& seq = model.sequences[q];
+            INFO(seq.name);
+            const i32 start = static_cast<i32>(seq.intervalStart);
+            const i32 len = static_cast<i32>(seq.intervalEnd) - start;
+            const bool loop = !mdx::hasFlag(seq.flags, mdx::Sequence::Flag::NonLooping);
+            const u32 steps = ReferenceSteps(seq, 1.2f);
+            REQUIRE(ref.sequences[q].emitters.size() == emitters.size());
+            for (usize i = 0; i < emitters.size(); ++i) {
+                INFO(emitters[i].name);
+                // One emitter alone in its own service: the reference's emitters must not touch each other.
+                particle::ParticleService service;
+                std::unique_ptr<particle::Emitter2> owned = ReferenceEmitter(adapter, i);
+                particle::Emitter2* em = owned.get();
+                service.AddEmitter(1, 0, std::move(owned));
+                particle::SquirtEdgeState edge;
+                const EmitterReference& r = ref.sequences[q].emitters[i];
+                REQUIRE(r.aliveMean.size() == steps);
+                u32 peak = 0;
+                for (u32 k = 0; k < steps; ++k) {
+                    const i32 elapsed = static_cast<i32>(std::lround((k + 1) * 1000.0 / 60.0));
+                    const ClipRef clip{static_cast<i32>(q), loop ? start + elapsed % len : start + std::min(elapsed, len)};
+                    PoseRequest request = PoseRequest::OneClip(clip);
+                    request.globalTimeMs = elapsed;
+                    const auto ps = adapter.Evaluate(request).particleStates[i];
+                    em->ApplyState(ps);
+                    if (ps.squirting && particle::SquirtEdge(ps.emissionRate, edge))
+                        em->SetSquirtPending(true);
+                    service.Simulate(1.0f / 60.0f);
+                    const u32 alive = static_cast<u32>(em->TotalAlive());
+                    peak = std::max(peak, alive);
+                    CHECK(r.aliveMean[k] == static_cast<f32>(alive));
+                    CHECK(r.aliveMin[k] == r.aliveMean[k]);
+                    CHECK(r.aliveMax[k] == r.aliveMean[k]);
+                    if (k % kReferenceSampleEvery == 0) {
+                        const ReferenceSample& sample = r.samples[k / kReferenceSampleEvery];
+                        CHECK(sample.time == Approx(static_cast<f32>(k + 1) / 60.0f));
+                        CHECK(sample.count == alive);
+                    }
+                }
+                CHECK(r.peak == peak);
+                peaks[i] = std::max(peaks[i], peak);
             }
-            CHECK(r.peak == peak);
-            CHECK(peak > 0);
         }
+        // Some clip lets every emitter emit (Pe2AnimatedEffect's Spray emits nothing in Birth).
+        for (const u32 peak : peaks)
+            CHECK(peak > 0);
     }
 }
 
@@ -2951,12 +2963,12 @@ TEST_CASE("reference squirt times follow the rate track", "[unity]") {
         std::vector<f32> bursts;
         f32 last = 0.0f;
         for (u32 k = 0; k < ReferenceSteps(seq, 1.2f); ++k) {
-            const i32 elapsed = static_cast<i32>(std::lround(k * 1000.0 / 60.0));
+            const i32 elapsed = static_cast<i32>(std::lround((k + 1) * 1000.0 / 60.0));
             const ClipRef clip{static_cast<i32>(q), loop ? start + elapsed % len : start + std::min(elapsed, len)};
             const f32 rate = adapter.Evaluate(PoseRequest::OneClip(clip)).particleStates[0].emissionRate;
             const bool edge = k > 0 && rate > 0.02f && last <= 0.02f;
             if ((k == 0 || edge) && static_cast<i32>(rate) >= 1)
-                bursts.push_back(static_cast<f32>(k) / 60.0f);
+                bursts.push_back(static_cast<f32>(k + 1) / 60.0f);
             last = rate;
         }
         const std::vector<f32>& times = ref.sequences[q].emitters[0].squirtTimes;
@@ -3117,6 +3129,37 @@ TEST_CASE("reference file only with the flag", "[unity]") {
     // Without the flag again, the earlier file goes.
     REQUIRE(Export(e, temp.path).ok);
     CHECK_FALSE(fs::exists(temp.path / "quad.reference.json"));
+}
+
+TEST_CASE("tiers and budget do not depend on the reference flag", "[unity]") {
+    // Seed 0 alone sizes them; the eight seeds of the flag only feed reference.json.
+    for (const mdx::Model& model : {uf::Pe2BlendEffect(), uf::Pe2AnimatedEffect(), uf::Pe2SquirtEffect(),
+                                    uf::Pe2GlobalVisibilityEffect(), uf::Pe2FloodEffect()}) {
+        TempDir plain, flagged;
+        UnityExportOptions options;
+        options.reference = true;
+        const Pe2Export a = ExportPe2(model, plain.path);
+        const Pe2Export b = ExportPe2(model, flagged.path, options);
+        REQUIRE(fs::exists(flagged.path / "quad.reference.json"));
+        const json::Value& ea = a.doc.arrayOf("emitters");
+        const json::Value& eb = b.doc.arrayOf("emitters");
+        REQUIRE(ea.size() == eb.size());
+        for (usize i = 0; i < ea.size(); ++i) {
+            INFO(ea.at(i).stringOf("name"));
+            CHECK(ea.at(i).u32Of("tier") == eb.at(i).u32Of("tier"));
+            CHECK(ea.at(i).stringOf("template") == eb.at(i).stringOf("template"));
+        }
+        const json::Value& ba = *a.doc.find("budget");
+        const json::Value& bb = *b.doc.find("budget");
+        CHECK(ba.u32Of("peak") == bb.u32Of("peak"));
+        for (usize i = 0; i < ba.arrayOf("emitters").size(); ++i)
+            CHECK(ba.arrayOf("emitters").at(i).u32Of("peak") == bb.arrayOf("emitters").at(i).u32Of("peak"));
+        CHECK(LinesStartingWith(a.report, "budget ") == LinesStartingWith(b.report, "budget "));
+        // The whole package, byte for byte.
+        std::ifstream fa(plain.path / "quad.wc3fx", std::ios::binary), fb(flagged.path / "quad.wc3fx", std::ios::binary);
+        const std::string sa{std::istreambuf_iterator<char>(fa), {}}, sb{std::istreambuf_iterator<char>(fb), {}};
+        CHECK(sa == sb);
+    }
 }
 
 TEST_CASE("modulate emitters report their gamma error, mod2x asks for hdr", "[unity]") {

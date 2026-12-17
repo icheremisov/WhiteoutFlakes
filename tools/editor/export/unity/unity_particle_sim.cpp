@@ -166,15 +166,18 @@ ReferenceSet SimulateReference(const io::MdxModelAdapter& adapter, const std::ve
             e.aliveMax.reserve(steps);
         }
 
+        u32 seedZeroSum = 0;
         for (u32 step = 0; step < steps; ++step) {
-            const i32 elapsed = static_cast<i32>(std::lround(step * 1000.0 / 60.0));
+            // As the viewer: the clock moves before the frame evaluates, so step k
+            // evaluates (k+1)·dt and t = 0 is never evaluated.
+            const i32 elapsed = static_cast<i32>(std::lround((step + 1) * 1000.0 / 60.0));
             const ClipRef clip{static_cast<i32>(q), out.loop ? start + elapsed % len : start + std::min(elapsed, len)};
             PoseRequest request = PoseRequest::OneClip(clip);
             // The global sequences run on the wall clock, as the player runs them.
             request.globalTimeMs = elapsed;
             const auto states = adapter.Evaluate(request).particleStates;
-            const f32 time = static_cast<f32>(step) * ref.dt;
-            u32 sumMax = 0;
+            const f32 time = static_cast<f32>(step + 1) * ref.dt;
+            u32 sumMax = 0, sumZero = 0;
             for (usize i = 0; i < count && i < states.size(); ++i) {
                 EmitterReference& e = out.emitters[i];
                 for (u32 k = 0; k < seeds; ++k) {
@@ -204,14 +207,16 @@ ReferenceSet SimulateReference(const io::MdxModelAdapter& adapter, const std::ve
                 e.aliveMax.push_back(hi);
                 e.peak = std::max(e.peak, static_cast<u32>(hi));
                 sumMax += static_cast<u32>(hi);
+                const u32 zero = runs[0]->emitters[i]->TotalAlive();
+                ref.peak[i] = std::max(ref.peak[i], zero);
+                sumZero += zero;
                 if (step % kReferenceSampleEvery == 0)
                     e.samples.push_back(Sample(runs, i, time, space));
             }
             out.peak = std::max(out.peak, sumMax);
+            seedZeroSum = std::max(seedZeroSum, sumZero);
         }
-        for (usize i = 0; i < count; ++i)
-            ref.peak[i] = std::max(ref.peak[i], out.emitters[i].peak);
-        ref.totalPeak = std::max(ref.totalPeak, out.peak);
+        ref.totalPeak = std::max(ref.totalPeak, seedZeroSum);
         ref.sequences.push_back(std::move(out));
     }
     return ref;

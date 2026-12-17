@@ -35,7 +35,7 @@ inline constexpr u32 kReferenceSampleEvery = 6;
 /// The particles of one emitter at one step, pooled over the seeds. Positions
 /// are in Unity metres, world space.
 struct ReferenceSample {
-    f32 time = 0;   ///< Seconds from the clip's start.
+    f32 time = 0;   ///< Seconds from the clip's start: the state after the step that evaluated it.
     u32 count = 0;  ///< Over all seeds.
     Vector3f centroid{0, 0, 0}, p5{0, 0, 0}, p95{0, 0, 0}; ///< Per axis.
     std::array<u32, kReferenceAgeBins> binCount{};
@@ -46,7 +46,7 @@ struct ReferenceSample {
 
 /// One emitter over one clip.
 struct EmitterReference {
-    /// Live particles after each step, over the seeds.
+    /// Live particles after each step (step k at time (k+1)·dt), over the seeds.
     std::vector<f32> aliveMean, aliveMin, aliveMax;
     /// Seconds from the clip's start of each burst that emitted particles (seed 0).
     std::vector<f32> squirtTimes;
@@ -69,15 +69,17 @@ struct ReferenceSet {
     f32 dt = 1.0f / 60.0f;
     /// One per clip `BakeSequences` writes, in its order.
     std::vector<SequenceReference> sequences;
-    /// Per emitter, the largest over the clips.
+    /// Seed 0 alone, so the tiers and budget do not change with the seed count:
+    /// per emitter, its most particles over the clips...
     std::vector<u32> peak;
-    /// The largest of the clips' peaks.
+    /// ...and the most alive at once over all emitters.
     u32 totalPeak = 0;
 };
 
 /// Runs every kept clip of @p options for @p seeds seeds at 60 steps a second:
 /// a looping clip twice, any other once and held at its end for the longest
-/// lifespan. Each clip starts from fresh emitters, seeded as the renderer
+/// lifespan. Timed as the viewer: a sample at time t is the state after the
+/// step that evaluated t. Each clip starts from fresh emitters, seeded as the renderer
 /// seeds a model's (`MixSeed(MixSeed(0x1234567, seed), emitter)`).
 ReferenceSet SimulateReference(const io::MdxModelAdapter& adapter, const std::vector<UnityEmitter>& emitters,
                                const UnitySpace& space, u32 seeds, const UnityExportOptions& options = {});
