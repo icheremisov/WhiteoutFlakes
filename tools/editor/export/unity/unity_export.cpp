@@ -96,21 +96,40 @@ json::Value Vec(const Vector3f& v) {
     return out;
 }
 
-/// `cameras`: the model's static cameras in Unity space. An animated track is
-/// not exported; the report says so.
-json::Value CamerasJson(const mdx::Model& model, const UnitySpace& space, UnityReport& report) {
+/// `cameras`: the model's static cameras in Unity space. A camera the renderer
+/// treats as a cine camera also gets `fovVertical`, from the adapter's own
+/// preset (aspect-independent). An animated track is not exported; the report
+/// names each.
+json::Value CamerasJson(const mdx::Model& model, const std::vector<CameraPreset>& presets, const UnitySpace& space,
+                        UnityReport& report) {
     json::Value cameras = json::Value::array();
-    for (const mdx::Camera& camera : model.cameras) {
+    for (usize i = 0; i < model.cameras.size(); ++i) {
+        const mdx::Camera& camera = model.cameras[i];
         json::Value entry = json::Value::object();
         entry.set("name", json::Value::string(camera.name));
         entry.set("position", Vec(ToUnityPosition(space, camera.position)));
         entry.set("target", Vec(ToUnityPosition(space, camera.targetPosition)));
         entry.set("fovDiagonal", json::Value::number(camera.fieldOfView));
+        if (i < presets.size() && presets[i].fovVertical > 0.0f)
+            entry.set("fovVertical", json::Value::number(presets[i].fovVertical));
         entry.set("near", json::Value::number(camera.nearClippingPlane * space.unitScale));
         entry.set("far", json::Value::number(camera.farClippingPlane * space.unitScale));
         cameras.push(std::move(entry));
-        if (camera.positionTracks.isUsed || camera.targetPositionTracks.isUsed || camera.targetRotationTracks.isUsed)
-            report.Add("camera", camera.name, "animation not exported");
+
+        std::string animated;
+        const auto note = [&](const auto& track, const char* name) {
+            if (track.isUsed)
+                animated += (animated.empty() ? "" : ", ") + std::string(name);
+        };
+        note(camera.positionTracks, "position");
+        note(camera.targetPositionTracks, "target position");
+        note(camera.targetRotationTracks, "roll");
+        note(camera.visibilityTracks, "visibility");
+        note(camera.focusDistanceTracks, "focus distance");
+        note(camera.focalLengthTracks, "focal length");
+        note(camera.fStopTracks, "f-stop");
+        if (!animated.empty())
+            report.Add("camera", camera.name, "animation not exported (" + animated + ")");
     }
     return cameras;
 }
@@ -340,7 +359,7 @@ UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityEx
     doc.set("globalSequences", clipsJson(BakeGlobalSequences(source, nodeTable, space, options, report)));
     doc.set("layers",
             LayersJson(source, const_cast<io::MdxModelAdapter*>(adapter)->GetMaterials(), options, report));
-    doc.set("cameras", CamerasJson(source, space, report));
+    doc.set("cameras", CamerasJson(source, const_cast<io::MdxModelAdapter*>(adapter)->GetCameraPresets(), space, report));
     json::Value lines = json::Value::array();
     std::string reportText;
     for (const std::string& line : report.Lines()) {

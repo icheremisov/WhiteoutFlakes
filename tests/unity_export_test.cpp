@@ -30,6 +30,7 @@
 
 #include <whiteout/models/fbx/fbx.h>
 #include <whiteout/models/gltf/json.h>
+#include <whiteout/models/mdx/parser.h>
 #include <whiteout/models/mdx/writer.h>
 #include <whiteout/textures/png/parser.h>
 #include <whiteout/textures/png/writer.h>
@@ -1912,7 +1913,7 @@ TEST_CASE("camera is exported in unity space", "[unity]") {
     const auto& report = result.report;
     const auto says = [&](const char* name) {
         return std::any_of(report.begin(), report.end(), [&](const std::string& line) {
-            return line.find(name) != std::string::npos && line.find("animation not exported") != std::string::npos;
+            return line.find(name) != std::string::npos && line.find("animation not exported (target position)") != std::string::npos;
         });
     };
     CHECK(says("Camera02"));
@@ -2115,6 +2116,24 @@ TEST_CASE("unity fixtures are written", "[.fixtures]") {
         mdx::Writer writer;
         REQUIRE(writer.write(io::PathToUtf8(folder / (std::string(fixture.name) + ".mdx")), fixture.model));
 
+        // The viewer's way in: the MDX parser, then the adapter. The file must load
+        // and keep the source model's nodes, geosets and cameras.
+        {
+            mdx::Parser parser;
+            mdx::Model loaded = parser.parse(io::PathToUtf8(folder / (std::string(fixture.name) + ".mdx")));
+            REQUIRE_FALSE(parser.lastParseFailed());
+            const mdx::Model& src = fixture.model;
+            const auto nodeCount = [](const mdx::Model& m) {
+                return m.bones.size() + m.helpers.size() + m.attachments.size() + m.particleEmitters2.size() +
+                       m.ribbonEmitters.size() + m.particleEmitters.size() + m.eventObjects.size();
+            };
+            CHECK(nodeCount(loaded) == nodeCount(src));
+            CHECK(loaded.geosets.size() == src.geosets.size());
+            CHECK(loaded.cameras.size() == src.cameras.size());
+            io::MdxModelAdapter viewerAdapter(std::move(loaded));
+            CHECK(viewerAdapter.GetCameraPresets().size() == src.cameras.size());
+        }
+
         ExportSubject subject;
         subject.source = &e.adapter;
         subject.provider = &e.provider;
@@ -2131,4 +2150,73 @@ TEST_CASE("unity fixtures are written", "[.fixtures]") {
         out << expected;
         REQUIRE(out.good());
     }
+}
+
+TEST_CASE("every animated camera track is reported by name", "[unity]") {
+    TempDir temp;
+    mdx::Model model = uf::QuadEffect();
+    const auto track = [] {
+        return uf::FixtureTrack<f32>(mdx::InterpolationType::Linear, {0, 100}, {0.0f, 1.0f});
+    };
+    const auto make = [&](const char* name) {
+        mdx::Camera camera;
+        camera.name = name;
+        camera.fieldOfView = 0.9f;
+        return camera;
+    };
+    mdx::Camera vis = make("Vis");
+    vis.visibilityTracks = track();
+    mdx::Camera focus = make("Focus");
+    focus.focusDistanceTracks = track();
+    focus.fStopTracks = track();
+    mdx::Camera lens = make("Lens");
+    lens.focalLengthTracks = track();
+    mdx::Camera still = make("Still");
+    for (const mdx::Camera& c : {vis, focus, lens, still})
+        model.cameras.push_back(c);
+    Exported e(std::move(model));
+    const UnityExportResult result = Export(e, temp.path);
+    REQUIRE(result.ok);
+    const auto has = [&](const std::string& line) {
+        return std::find(result.report.begin(), result.report.end(), line) != result.report.end();
+    };
+    CHECK(has("camera Vis: animation not exported (visibility)"));
+    CHECK(has("camera Focus: animation not exported (focus distance, f-stop)"));
+    CHECK(has("camera Lens: animation not exported (focal length)"));
+    CHECK(std::none_of(result.report.begin(), result.report.end(),
+                       [](const std::string& line) { return line.find("Still") != std::string::npos; }));
+}
+
+TEST_CASE("cine cameras keep the adapter's vertical fov", "[unity]") {
+    TempDir temp;
+    mdx::Model model = uf::QuadEffect();
+    mdx::Camera shot;
+    shot.name = "CAM_Intro";
+    shot.fieldOfView = 0.9f;
+    mdx::Camera plain;
+    plain.name = "Portrait";
+    plain.fieldOfView = 0.9f;
+    model.cameras = {plain, shot};
+    Exported e(std::move(model));
+    // A model with a CAM_ camera keeps those alone as cine cameras; the adapter decides which.
+    const auto presets = e.adapter.GetCameraPresets();
+    REQUIRE(presets.size() == 2);
+    REQUIRE(presets[1].fovVertical > 0.0f);
+    REQUIRE(presets[0].fovVertical == 0.0f);
+    REQUIRE(Export(e, temp.path).ok);
+    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value& cameras = doc.arrayOf("cameras");
+    REQUIRE(cameras.size() == 2);
+    CHECK(cameras.at(0).find("fovVertical") == nullptr);
+    REQUIRE(cameras.at(1).find("fovVertical") != nullptr);
+    CHECK(cameras.at(1).f32Of("fovVertical") == presets[1].fovVertical);
+    CHECK(cameras.at(1).f32Of("fovDiagonal") == 0.9f);
+
+    // Without a CAM_ camera every camera is plain.
+    mdx::Model none = uf::QuadEffect();
+    none.cameras = {plain};
+    Exported f(std::move(none));
+    TempDir other;
+    REQUIRE(Export(f, other.path).ok);
+    CHECK(ReadJson(other.path / "quad.wc3fx").arrayOf("cameras").at(0).find("fovVertical") == nullptr);
 }
