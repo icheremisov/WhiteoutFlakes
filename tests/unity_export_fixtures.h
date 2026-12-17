@@ -236,6 +236,55 @@ inline Quaternion AxisAngle(Vector3f axis, f32 degrees) {
     return {axis.x * s, axis.y * s, axis.z * s, std::cos(h)};
 }
 
+/// QuadEffect with every BillboardStack branch under a rotated root, the quad skinned to the X-locked bone:
+///   0 Base       root, Linear rotation
+///   1 Glow       full billboard, Linear rotation of its own
+///   2 BarX       X-locked, Linear rotation; 3 BarXTip under it, 20 units along Y
+///   4 BarY       Y-locked, Linear rotation
+///   5 Anchor     camera-anchored with no billboard, Linear rotation (stripped)
+///   6 AnchorFull camera-anchored full billboard
+inline mdx::Model BillboardEffect() {
+    using I = mdx::InterpolationType;
+    using F = mdx::Node::NodeFlag;
+    mdx::Model model = QuadEffect();
+    model.modelName = "billboard_effect";
+    model.geosets[0].matrixIndices = {2};
+
+    mdx::Node& base = model.bones[0].node;
+    base.name = "Base";
+    model.bones[0].geosetId = mdx::Bone::MULTIPLE_GEOSETS;
+    base.rotationTracks = FixtureTrack<Quaternion>(
+        I::Linear, {0, 1000, 2000}, {AxisAngle({1, 2, 0.5f}, 35), AxisAngle({1, 2, 0.5f}, 60), AxisAngle({1, 2, 0.5f}, 40)});
+
+    const auto bone = [&](const char* name, u32 id, u32 parent, F flags, mdx::Track<Quaternion> rotation) {
+        mdx::Bone b;
+        b.node.name = name;
+        b.node.objectId = id;
+        b.node.parentId = parent;
+        b.node.flags = flags;
+        b.node.type = mdx::Node::NodeType::Bone;
+        b.node.rotationTracks = std::move(rotation);
+        b.geosetId = mdx::Bone::MULTIPLE_GEOSETS;
+        model.bones.push_back(std::move(b));
+    };
+    const auto two = [](Quaternion a, Quaternion b) { return FixtureTrack<Quaternion>(I::Linear, {0, 2000}, {a, b}); };
+    bone("Glow", 1, 0, F::Billboarded,
+         FixtureTrack<Quaternion>(I::Linear, {0, 500, 1333, 2000},
+                                  {Quaternion{0, 0, 0, 1}, AxisAngle({1, 0, 0}, 30), AxisAngle({0, 1, 1}, 30),
+                                   AxisAngle({0, 0, 1}, -20)}));
+    bone("BarX", 2, 0, F::BillboardedLockX, two(AxisAngle({0, 0, 1}, 25), AxisAngle({0, 1, 0}, -20)));
+    model.bones.back().geosetId = 0;
+    bone("BarXTip", 3, 2, F::None, {});
+    bone("BarY", 4, 0, F::BillboardedLockY, two(AxisAngle({1, 0, 0}, -30), AxisAngle({1, 0, 1}, -25)));
+    bone("Anchor", 5, 0, F::CameraAnchored, two(AxisAngle({0, 1, 0}, 20), AxisAngle({0, 1, 0}, 35)));
+    bone("AnchorFull", 6, 0, static_cast<F>(static_cast<u32>(F::CameraAnchored) | static_cast<u32>(F::Billboarded)),
+         {});
+
+    model.pivotPoints = {Vector3f{2, -1, 3}, Vector3f{6, 4, 20},  Vector3f{-5, 3, 12}, Vector3f{-5, 23, 15},
+                         Vector3f{8, -6, 9}, Vector3f{3, 10, 25}, Vector3f{-7, -8, 18}};
+    return model;
+}
+
 /// QuadEffect re-rigged as a moving chain, without billboards (their pose reads the camera):
 ///   0 Base   root, Hermite translation
 ///   1 Arm    under Base, Linear rotation

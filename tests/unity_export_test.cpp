@@ -721,6 +721,25 @@ TEST_CASE("billboard flags are carried", "[unity]") {
     CHECK_FALSE(Obj(*arm, "dontInherit").boolOf("t"));
 }
 
+TEST_CASE("every billboard branch is carried", "[unity]") {
+    TempDir temp;
+    ExportedModel(uf::BillboardEffect(), temp.path);
+    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value& nodes = doc.arrayOf("nodes");
+    const std::pair<const char*, const char*> modes[] = {{"Base", "none"}, {"Glow", "full"},   {"BarX", "lockX"},
+                                                         {"BarXTip", "none"}, {"BarY", "lockY"}, {"Anchor", "none"},
+                                                         {"AnchorFull", "full"}};
+    for (const auto& [name, mode] : modes) {
+        INFO(name);
+        const json::Value* node = NodeNamed(nodes, name);
+        REQUIRE(node != nullptr);
+        CHECK(Obj(*node, "billboard").stringOf("mode") == mode);
+        CHECK(Obj(*node, "billboard").boolOf("cameraAnchored") == (std::string(name).rfind("Anchor", 0) == 0));
+    }
+    // The quad rides the X-locked bone, so Unity skins it rather than placing it.
+    CHECK(doc.arrayOf("geosets").at(0).boolOf("skinned"));
+}
+
 // ---- Curves: WC3 tracks as Unity keys ------------------------------------------
 
 namespace {
@@ -2021,6 +2040,7 @@ json::Value ExpectedJson(const mdx::Model& model, const json::Value& wc3fx, f32 
     struct Pose {
         Vector3f t;
         Quaternion r;
+        Mat3d L;
     };
     const auto poses = [&](i32 timeMs, i32 start, i32 end, const io::MdxBillboardCamera* camera) {
         std::vector<Matrix44f> bones, all;
@@ -2032,7 +2052,7 @@ json::Value ExpectedJson(const mdx::Model& model, const json::Value& wc3fx, f32 
             const io::HierarchyNode& h = hierarchy.Nodes()[static_cast<usize>(index)];
             const Affine world = UnityFromFrame(io::FrameFromSkin(all[static_cast<usize>(index)], h.pivot), unitScale);
             out.push_back({{static_cast<f32>(world.p[0]), static_cast<f32>(world.p[1]), static_cast<f32>(world.p[2])},
-                           PolarRotation(world.L)});
+                           PolarRotation(world.L), world.L});
         }
         return out;
     };
@@ -2076,6 +2096,13 @@ json::Value ExpectedJson(const mdx::Model& model, const json::Value& wc3fx, f32 
                     entry.set("time", json::Value::number(seconds));
                     entry.set("node", json::Value::string(nodes.at(i).stringOf("name")));
                     entry.set("r", Arr4(faced[i].r));
+                    entry.set("t", Arr3(faced[i].t));
+                    // The images of Unity's local X, Y, Z: `r` drops the mirror of an X-locked node.
+                    json::Value axes = json::Value::array();
+                    for (int j = 0; j < 3; ++j)
+                        for (int c = 0; c < 3; ++c)
+                            axes.push(json::Value::number(faced[i].L[c][j]));
+                    entry.set("axes", std::move(axes));
                     billboard.push(std::move(entry));
                 }
             }
@@ -2138,6 +2165,7 @@ TEST_CASE("unity fixtures are written", "[.fixtures]") {
     std::vector<Fixture> fixtures;
     fixtures.push_back({"QuadEffect", uf::QuadEffect()});
     fixtures.push_back({"HierarchyEffect", uf::HierarchyEffect()});
+    fixtures.push_back({"BillboardEffect", uf::BillboardEffect()});
     fixtures.push_back({"AnimatedEffect", uf::AnimatedEffect()});
     fixtures.push_back({"LayeredEffect", uf::LayeredEffect()});
     fixtures.push_back({"CompareEffect", uf::CompareEffect()});
