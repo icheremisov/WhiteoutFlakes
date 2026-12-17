@@ -2241,6 +2241,7 @@ add_library(WhiteoutFlakesConvert STATIC
     # "Export to Unity": the package the wc3-effects importer reads.
     tools/editor/export/unity/unity_export.cpp
     tools/editor/export/unity/unity_report.cpp
+    tools/editor/export/unity/unity_space.cpp
     tools/editor/export/obj_export.cpp
     # "Export ▸ 3D Print": the posed model as one closed solid, its stages over a draft
     # (PRINT_EXPORT_DESIGN.md §4).

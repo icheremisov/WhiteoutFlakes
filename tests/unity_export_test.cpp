@@ -8,6 +8,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "export/unity/unity_export.h"
+#include "export/unity/unity_space.h"
+#include "io/mdx_animation.h"
 #include "unity_export_fixtures.h"
 
 #include "whiteout/flakes/util/path_utf8.h"
@@ -17,9 +19,11 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -232,4 +236,99 @@ TEST_CASE("emitters are listed as not exported", "[unity]") {
     CHECK(has("node PE2 Sparks: not exported in stage 1"));
     CHECK(has("node ribbon Trail: not exported in stage 1"));
     CHECK(ReadText(temp.path / "report.txt").find("ribbon Trail: not exported in stage 1") != std::string::npos);
+}
+
+namespace {
+
+// Hamilton product rotation, q * (v, 0) * conj(q).
+Vector3f Rotate(const Quaternion& q, const Vector3f& v) {
+    const Vector3f u{q.x, q.y, q.z};
+    const Vector3f c1{u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x};
+    const Vector3f t{2 * c1.x, 2 * c1.y, 2 * c1.z};
+    const Vector3f c2{u.y * t.z - u.z * t.y, u.z * t.x - u.x * t.z, u.x * t.y - u.y * t.x};
+    return {v.x + q.w * t.x + c2.x, v.y + q.w * t.y + c2.y, v.z + q.w * t.z + c2.z};
+}
+
+Quaternion RandomUnit(std::mt19937& rng) {
+    std::uniform_real_distribution<float> d(-1.0f, 1.0f);
+    for (;;) {
+        const Quaternion q{d(rng), d(rng), d(rng), d(rng)};
+        const float n = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+        if (n > 0.1f) return {q.x / n, q.y / n, q.z / n, q.w / n};
+    }
+}
+
+// Angle of a * conj(b), from its vector part: acos of the dot loses the small
+// angles to float rounding of the components.
+float AngleDeg(const Quaternion& a, const Quaternion& b) {
+    const double x = double(a.w) * -b.x + double(a.x) * b.w + double(a.y) * -b.z - double(a.z) * -b.y;
+    const double y = double(a.w) * -b.y + double(a.y) * b.w + double(a.z) * -b.x - double(a.x) * -b.z;
+    const double z = double(a.w) * -b.z + double(a.z) * b.w + double(a.x) * -b.y - double(a.y) * -b.x;
+    return float(2.0 * std::asin(std::min(1.0, std::sqrt(x * x + y * y + z * z))) * 180.0 /
+                 3.14159265358979323846);
+}
+
+} // namespace
+
+TEST_CASE("rotation maps like the position basis", "[unity]") {
+    std::mt19937 rng(1234);
+    std::uniform_real_distribution<float> d(-5.0f, 5.0f);
+    for (int i = 0; i < 1000; ++i) {
+        const Quaternion q = RandomUnit(rng);
+        const Vector3f v{d(rng), d(rng), d(rng)};
+        const Vector3f want = ToUnityDirection(Rotate(q, v));
+        const Vector3f got = Rotate(ToUnityRotation(q), ToUnityDirection(v));
+        CHECK(got.x == Approx(want.x).margin(1e-5));
+        CHECK(got.y == Approx(want.y).margin(1e-5));
+        CHECK(got.z == Approx(want.z).margin(1e-5));
+    }
+}
+
+TEST_CASE("handedness flips", "[unity]") {
+    const Vector3f x = ToUnityDirection({1, 0, 0});
+    const Vector3f y = ToUnityDirection({0, 1, 0});
+    const Vector3f z = ToUnityDirection({0, 0, 1});
+    // Determinant of the basis whose columns are the images of x, y, z.
+    const float det = x.x * (y.y * z.z - z.y * y.z) - y.x * (x.y * z.z - z.y * x.z) +
+                      z.x * (x.y * y.z - y.y * x.z);
+    CHECK(det == Approx(-1.0f));
+
+    const UnitySpace space;
+    const float k = 1.0f / 128.0f;
+    const Vector3f px = ToUnityPosition(space, {1, 0, 0});
+    const Vector3f py = ToUnityPosition(space, {0, 1, 0});
+    const Vector3f pz = ToUnityPosition(space, {0, 0, 1});
+    CHECK(px.x == Approx(0).margin(1e-9));
+    CHECK(px.y == Approx(0).margin(1e-9));
+    CHECK(px.z == Approx(k));
+    CHECK(py.x == Approx(-k));
+    CHECK(py.y == Approx(0).margin(1e-9));
+    CHECK(py.z == Approx(0).margin(1e-9));
+    CHECK(pz.x == Approx(0).margin(1e-9));
+    CHECK(pz.y == Approx(k));
+    CHECK(pz.z == Approx(0).margin(1e-9));
+}
+
+TEST_CASE("decompose round-trips", "[unity]") {
+    std::mt19937 rng(99);
+    std::uniform_real_distribution<float> pos(-300.0f, 300.0f);
+    std::uniform_real_distribution<float> scl(0.1f, 10.0f);
+    const UnitySpace space;
+    for (int i = 0; i < 1000; ++i) {
+        const Vector3f t{pos(rng), pos(rng), pos(rng)};
+        const Quaternion r = RandomUnit(rng);
+        const Vector3f s{scl(rng), scl(rng), scl(rng)};
+        const Matrix44f m = io::Vec3QuatScaleToMatrix44f(t, r, s, {0, 0, 0});
+        const UnityTrs trs = DecomposeToUnity(space, m);
+        const Vector3f wantT = ToUnityPosition(space, t);
+        const Vector3f wantS = ToUnityScale(s);
+        CHECK(trs.t.x == Approx(wantT.x).margin(1e-5));
+        CHECK(trs.t.y == Approx(wantT.y).margin(1e-5));
+        CHECK(trs.t.z == Approx(wantT.z).margin(1e-5));
+        CHECK(trs.s.x == Approx(wantS.x).epsilon(1e-4));
+        CHECK(trs.s.y == Approx(wantS.y).epsilon(1e-4));
+        CHECK(trs.s.z == Approx(wantS.z).epsilon(1e-4));
+        CHECK(AngleDeg(trs.r, ToUnityRotation(r)) < 0.05f);
+        CHECK(trs.shear < 1e-5f);
+    }
 }

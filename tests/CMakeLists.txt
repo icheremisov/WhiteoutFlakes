@@ -971,7 +971,7 @@ set(WDX_CONVERT_HEADERS
     m2_corn_lanes.h m2_corn_writer.h m3_export.h mdx_export.h sc2_corn_build.h sc2_corn_lanes.h
     sc2_corn_reads.h sc2_corn_sheet.h sc2_corn_writer.h sc2_pbr_export.h sc2_ribbon_writer.h
     texture_codec.h texture_io.h wc3_attachment_names.h wc3_to_sc2_export.h
-    unity/unity_export.h unity/unity_report.h)
+    unity/unity_export.h unity/unity_report.h unity/unity_space.h)
 if(WDX_ENABLE_M3)
     list(APPEND WDX_CONVERT_HEADERS m3_save.h)
 endif()
