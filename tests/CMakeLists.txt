@@ -970,7 +970,8 @@ set(WDX_CONVERT_HEADERS
     export_text.h export_texture_set.h gltf_export.h interchange_export.h fbx_export.h obj_export.h lod_simplify.h m2_corn_emitters.h
     m2_corn_lanes.h m2_corn_writer.h m3_export.h mdx_export.h sc2_corn_build.h sc2_corn_lanes.h
     sc2_corn_reads.h sc2_corn_sheet.h sc2_corn_writer.h sc2_pbr_export.h sc2_ribbon_writer.h
-    texture_codec.h texture_io.h wc3_attachment_names.h wc3_to_sc2_export.h)
+    texture_codec.h texture_io.h wc3_attachment_names.h wc3_to_sc2_export.h
+    unity/unity_export.h unity/unity_report.h)
 if(WDX_ENABLE_M3)
     list(APPEND WDX_CONVERT_HEADERS m3_save.h)
 endif()
@@ -982,6 +983,13 @@ foreach(header IN LISTS WDX_CONVERT_HEADERS)
     list(APPEND WDX_CONVERT_HEADER_TUS "${tu}")
 endforeach()
 target_sources(viewer_convert_test PRIVATE ${WDX_CONVERT_HEADER_TUS})
+# Export to Unity: the package skeleton and, with later stages, its curves and
+# clips, held to the numbers the Unity importer reads back.
+wdx_add_test(unity_export_test unity_export_test.cpp)
+target_link_libraries(unity_export_test PRIVATE WhiteoutFlakesConvert)
+target_include_directories(unity_export_test PRIVATE
+                           "${WhiteoutFlakes_SOURCE_DIR}/tools/editor"
+                           "${WhiteoutFlakes_SOURCE_DIR}/tools/common")
 # G29's ladder and simplifier (EDIT_MODE_MODELLING_PLAN.md MX2): the export's
 # ladder policy on a hand-built model, meshoptimizer's output held to the
 # design's claims on the HD footman's meshes, and a written footman's geosets

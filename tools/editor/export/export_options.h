@@ -527,6 +527,34 @@ struct FbxExportOptions {
     }
 };
 
+/// Out to the Unity package (`.fbx` + `.wc3fx` + PNGs) the wc3-effects importer reads.
+struct UnityExportOptions {
+    /// Unity metres per Warcraft III unit.
+    f32 unitScale = 1.0f / 128.0f;
+    /// Samples per second of the baked rotation curves.
+    f32 rotationSampleHz = 60.0f;
+    /// Rotation keys within this many degrees of the curve are dropped.
+    f32 rotationToleranceDeg = 0.05f;
+    /// The player whose colour a team-colour layer wears; 0 is red.
+    u32 teamColor = 0;
+    /// The background the gamma emulation of additive layers is fitted against.
+    f32 gammaBackground = 0.16f;
+    /// A reference render is written beside the package (unused so far).
+    bool reference = false;
+    /// As `MdxExportOptions::clips`; empty keeps every sequence.
+    std::vector<ClipPick> clips;
+
+    template <class V>
+    void reflect(V& v) {
+        v.field("unitScale", unitScale);
+        v.field("rotationSampleHz", rotationSampleHz);
+        v.field("rotationToleranceDeg", rotationToleranceDeg);
+        v.field("teamColor", teamColor);
+        v.field("gammaBackground", gammaBackground);
+        v.field("reference", reference);
+    }
+};
+
 /// A `.m3` written back in its own format (`--save-m3`). Everything off, like
 /// the dialog, so the plain save writes the model as it stands.
 struct M3SaveOptions {

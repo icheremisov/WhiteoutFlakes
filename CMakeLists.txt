@@ -2238,6 +2238,9 @@ add_library(WhiteoutFlakesConvert STATIC
     # The shared staging and texture half of glTF, FBX and OBJ (FBX_OBJ_DESIGN §6).
     tools/editor/export/interchange_export.cpp
     tools/editor/export/fbx_export.cpp
+    # "Export to Unity": the package the wc3-effects importer reads.
+    tools/editor/export/unity/unity_export.cpp
+    tools/editor/export/unity/unity_report.cpp
     tools/editor/export/obj_export.cpp
     # "Export ▸ 3D Print": the posed model as one closed solid, its stages over a draft
     # (PRINT_EXPORT_DESIGN.md §4).
