@@ -341,7 +341,7 @@ json::Value LayersJson(const mdx::Model& model, const std::vector<renderer::mode
 
 std::array<u8, 3> PlayerColor(u32 player) {
     // The classic twelve, as the game's player colours.
-    static constexpr std::array<std::array<u8, 3>, 12> kPlayers = {{{255, 3, 3},
+    static constexpr std::array<std::array<u8, 3>, kUnityPlayerColors> kPlayers = {{{255, 3, 3},
                                                                     {0, 66, 255},
                                                                     {28, 230, 185},
                                                                     {84, 0, 129},

@@ -1011,6 +1011,11 @@ bool ExportDialogs::OpenForShot(std::string_view dialog) {
         fbx_.Values().animations.showTab = clips;
         fbx_.Open(withExtension(".fbx"));
     }
+    else if (dialog == "dialog-unity") {
+        PrepareClipChoices(unity_.Values().animations, ClipNaming::Own);
+        unity_.Values().animations.showTab = clips;
+        unity_.Open(withExtension(""));
+    }
     else if (dialog == "dialog-print")
         print_->OpenForShot(withExtension(".3mf"), 0);
     else if (dialog == "dialog-print-colour")
@@ -1872,7 +1877,7 @@ void ExportDialogs::Build() {
             ImGui::InputFloat(i18n::tr("dialog.unity.rotation_tolerance"), &o.rotationToleranceDeg, 0.0f, 0.0f, "%.3f");
             o.rotationToleranceDeg = std::max(o.rotationToleranceDeg, 0.0f);
             ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.0f);
-            ImGui::SliderInt(i18n::tr("dialog.unity.team_color"), &o.teamColor, 0, 23, "%d");
+            ImGui::SliderInt(i18n::tr("dialog.unity.team_color"), &o.teamColor, 0, static_cast<i32>(kUnityPlayerColors) - 1, "%d");
             ImGui::Separator();
             ImGui::TextDisabled("%s", i18n::tr("dialog.unity.sequences"));
         }); },

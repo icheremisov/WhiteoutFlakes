@@ -217,8 +217,8 @@ UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityEx
     staging.units = wem::LengthUnit::Centimetre;
     const std::array<u8, 3> player = PlayerColor(options.teamColor);
     staging.teamColor = player[0] | (player[1] << 8) | (player[2] << 16);
-    if (options.teamColor >= 12)
-        report.Add("option", "teamColor", "player " + std::to_string(options.teamColor) + " is not one of 0-11; red is used");
+    if (options.teamColor >= kUnityPlayerColors)
+        report.Add("option", "teamColor", "player " + std::to_string(options.teamColor) + " is not one of 0-" + std::to_string(kUnityPlayerColors - 1) + "; red is used");
     staging.clips = options.clips;
     ExportSubject probe = subject;
     probe.outPath = subject.outPath / io::FsPathFromUtf8(subject.modelName + ".fbx");

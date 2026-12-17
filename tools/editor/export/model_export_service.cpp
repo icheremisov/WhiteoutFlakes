@@ -1146,7 +1146,9 @@ ExportRun ModelExportService::PrepareUnity(const std::filesystem::path& folder, 
             return outcome;
         }
         outcome.ok = true;
-        outcome.summary.push_back(Format("Saved Unity package: %s", io::PathToUtf8(result.folder).c_str()));
+        const std::filesystem::path written = result.folder / io::FsPathFromUtf8(subject.modelName + ".wc3fx");
+        outcome.files.push_back(written);
+        outcome.summary.push_back(Format("Saved Unity package: %s", io::PathToUtf8(written).c_str()));
         for (const std::string& line : result.report)
             outcome.summary.push_back("Not exported: " + line);
         return outcome;

@@ -663,8 +663,10 @@ ToolOutcome RunDocSave(ToolContext& context) {
     LogOutcome("MCP doc_save", outcome);
     if (!outcome.ok)
         return Done(ErrorResult("The save failed: " + outcome.error));
+    // A Unity package is named after the model, not the path given.
+    const fs::path wrote = outcome.files.empty() ? full : outcome.files.front();
     json::Value out = json::Value::object();
-    out.set("path", Str(io::PathToUtf8(full)));
+    out.set("path", Str(io::PathToUtf8(wrote)));
     json::Value written = json::Value::array();
     for (const std::string& line : outcome.summary)
         written.push(Str(line));
@@ -674,7 +676,7 @@ ToolOutcome RunDocSave(ToolContext& context) {
     out.set("written", std::move(written));
     out.set("notes", std::move(notes));
     out.set("diagnostics", Str(outcome.diagnostics));
-    std::string text = "Wrote " + io::PathToUtf8(full) + ".";
+    std::string text = "Wrote " + io::PathToUtf8(wrote) + ".";
     for (const std::string& line : outcome.summary)
         text += " " + line;
     if (outcome.diagnosticCount)

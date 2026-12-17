@@ -843,7 +843,7 @@ void AppendEditTools(std::vector<ToolDef>& out, std::vector<std::string>& errors
         t.description =
             "Writes the active document. The format follows the extension: .wem (the editor's own, lossless; "
             "Save goes there afterwards), .mdx / .mdl (Warcraft III, as the profile being edited), .m3, .gltf/.glb, "
-            ".fbx, .obj, .wc3fx (a Unity package into the file's folder: .fbx, .wc3fx, textures/), and .3mf / .stl (for a 3D printer: the pose on screen as one closed solid in millimetres; "
+            ".fbx, .obj, .wc3fx (a Unity package into the given path's parent folder: <model name>.fbx, <model name>.wc3fx, textures/; the file stem follows the model name, not the path, and the result's path is the .wc3fx written), and .3mf / .stl (for a 3D printer: the pose on screen as one closed solid in millimetres; "
             "these two also outside Edit Mode). "
             "Writes only inside allowed folders: the document's own, and those the user allowed. "
             "Returns the exporter's report; run validate {domains:[\"export:wc3\"]} first. options sets the "

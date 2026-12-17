@@ -527,6 +527,9 @@ struct FbxExportOptions {
     }
 };
 
+/// The player colours a Unity package knows: `UnityExportOptions::teamColor` is below this.
+inline constexpr u32 kUnityPlayerColors = 12;
+
 /// Out to the Unity package (`.fbx` + `.wc3fx` + PNGs) the wc3-effects importer reads.
 struct UnityExportOptions {
     /// Unity metres per Warcraft III unit.

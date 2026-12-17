@@ -525,6 +525,7 @@ constexpr ShotInstance kRows[] = {
     {.name = "dialog-gltf"},
     {.name = "dialog-obj"},
     {.name = "dialog-fbx"},
+    {.name = "dialog-unity"},
     // Export for 3D Printing, a tab each; Parts lists them on a worker first.
     {.name = "dialog-print", .model = "$SAMPLES/two_handed_obsidian_knight.wem"},
     {.name = "dialog-print-colour", .model = "$SAMPLES/two_handed_obsidian_knight.wem"},

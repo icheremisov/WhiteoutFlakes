@@ -137,6 +137,8 @@ struct ExportOutcome {
     std::string diagnostics;
     /// What was written, one line each, on success.
     std::vector<std::string> summary;
+    /// The files a write names itself (a Unity package's `.wc3fx`), when the caller cannot know them.
+    std::vector<std::filesystem::path> files;
 };
 
 /// The one place a write's outcome is printed: notes, diagnostics, then the
