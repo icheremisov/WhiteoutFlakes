@@ -7,6 +7,7 @@
 // before the first key and the jump onto it (spec §6.3).
 // ============================================================================
 
+#include <whiteout/models/gltf/json.h>
 #include <whiteout/models/mdx/types.h>
 #include <whiteout/vector_types.h>
 
@@ -44,5 +45,9 @@ std::array<UnityCurve, 3> BakeVector(const mdx::Track<Vector3f>& track, SeqWindo
                                      const std::function<Vector3f(Vector3f)>& map);
 /// An integer track holds its lower key whatever its interpolation: constant tangents.
 UnityCurve BakeStep(const mdx::Track<u32>& track, SeqWindow window, u32 defaultValue);
+
+/// The keys as `[[time, value, inSlope, outSlope], ...]`. JSON has no infinity,
+/// so a constant tangent's slope is the string "inf" (or "-inf").
+::whiteout::models::gltf::json::Value CurveToJson(const UnityCurve& curve);
 
 } // namespace whiteout::flakes::tools::unity_export

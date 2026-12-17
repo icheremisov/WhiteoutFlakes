@@ -7,11 +7,13 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "export/unity/unity_clips.h"
 #include "export/unity/unity_curves.h"
 #include "export/unity/unity_export.h"
 #include "export/unity/unity_nodes.h"
 #include "export/unity/unity_space.h"
 #include "io/mdx_animation.h"
+#include "io/mdx_eval_math.h"
 #include "unity_curve_eval.h"
 #include "unity_export_fixtures.h"
 
@@ -26,6 +28,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
+#include <map>
 #include <random>
 #include <string>
 #include <vector>
@@ -930,4 +934,391 @@ TEST_CASE("global sequence window", "[unity]") {
     REQUIRE(end.time == gs.endMs);
     CHECK(curve.back().time == ClipTime(gs, gs.endMs));
     CHECK(curve.back().value == Approx(io::EvaluateTrackF32(track, end.time, end.start, end.end, 0.5f)).epsilon(0).margin(1e-6));
+}
+
+// ---- Clips: node curves per sequence and per global sequence ------------------
+
+namespace {
+
+constexpr f64 kPi = 3.14159265358979323846;
+
+/// A key component as CurveToJson writes it: a number, or "inf" / "-inf" for a constant tangent.
+f32 KeyNumber(const json::Value& v) {
+    if (v.isString()) {
+        REQUIRE((v.asString() == "inf" || v.asString() == "-inf"));
+        return v.asString() == "inf" ? std::numeric_limits<f32>::infinity() : -std::numeric_limits<f32>::infinity();
+    }
+    return static_cast<f32>(v.asNumber());
+}
+
+UnityCurve CurveFromJson(const json::Value& keys) {
+    UnityCurve curve;
+    for (usize k = 0; k < keys.size(); ++k) {
+        const json::Value& key = keys.at(k);
+        REQUIRE(key.size() == 4);
+        curve.push_back({KeyNumber(key.at(0)), KeyNumber(key.at(1)), KeyNumber(key.at(2)), KeyNumber(key.at(3))});
+    }
+    return curve;
+}
+
+const char* const kProps[10] = {"localPosition.x", "localPosition.y", "localPosition.z", "localRotation.x",
+                                "localRotation.y", "localRotation.z", "localRotation.w", "localScale.x",
+                                "localScale.y",    "localScale.z"};
+
+/// One clip of the `.wc3fx`: its curves by node and property (index in kProps).
+struct ClipCurves {
+    std::map<std::pair<u32, int>, UnityCurve> curves;
+    const UnityCurve* Find(u32 node, int prop) const {
+        const auto it = curves.find({node, prop});
+        return it == curves.end() ? nullptr : &it->second;
+    }
+};
+
+ClipCurves ReadClip(const json::Value& clip) {
+    ClipCurves out;
+    const json::Value& curves = clip.arrayOf("curves");
+    for (usize c = 0; c < curves.size(); ++c) {
+        const json::Value& entry = curves.at(c);
+        const std::string prop = entry.stringOf("prop");
+        const auto at = std::find_if(std::begin(kProps), std::end(kProps), [&](const char* p) { return prop == p; });
+        REQUIRE(at != std::end(kProps));
+        const u32 node = static_cast<u32>(entry.numberOf("node"));
+        const int index = static_cast<int>(at - std::begin(kProps));
+        REQUIRE(out.curves.count({node, index}) == 0);
+        out.curves[{node, index}] = CurveFromJson(entry.arrayOf("keys"));
+    }
+    return out;
+}
+
+using Vec3d = std::array<f64, 3>;
+using Mat3d = std::array<Vec3d, 3>; // [row][column]
+
+/// Column-vector affine map, x -> L x + p.
+struct Affine {
+    Mat3d L{};
+    Vec3d p{};
+};
+
+Mat3d QuatMatrix(f64 x, f64 y, f64 z, f64 w) {
+    return {{{1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)},
+             {2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)},
+             {2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)}}};
+}
+
+Mat3d MulM(const Mat3d& a, const Mat3d& b) {
+    Mat3d m{};
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            for (int k = 0; k < 3; ++k)
+                m[i][j] += a[i][k] * b[k][j];
+    return m;
+}
+
+Vec3d MulV(const Mat3d& a, const Vec3d& v) {
+    return {a[0][0] * v[0] + a[0][1] * v[1] + a[0][2] * v[2], a[1][0] * v[0] + a[1][1] * v[1] + a[1][2] * v[2],
+            a[2][0] * v[0] + a[2][1] * v[1] + a[2][2] * v[2]};
+}
+
+// Unity's basis from Warcraft III's, (x, y, z) -> (-y, z, x), and back.
+Vec3d ToU(const Vec3d& v) {
+    return {-v[1], v[2], v[0]};
+}
+Vec3d FromU(const Vec3d& u) {
+    return {u[2], -u[0], u[1]};
+}
+
+/// A Warcraft III frame (row-vector, rows the axes, row 3 the origin) as a Unity world map.
+Affine UnityFromFrame(const Matrix44f& frame, f64 unitScale) {
+    Affine out;
+    for (int j = 0; j < 3; ++j) {
+        Vec3d e{};
+        e[j] = 1;
+        const Vec3d x = FromU(e);
+        Vec3d ax{};
+        for (int i = 0; i < 3; ++i)
+            for (int c = 0; c < 3; ++c)
+                ax[c] += x[i] * frame.data[i][c];
+        const Vec3d col = ToU(ax);
+        for (int i = 0; i < 3; ++i)
+            out.L[i][j] = col[i];
+    }
+    out.p = ToU({frame.data[3][0] * unitScale, frame.data[3][1] * unitScale, frame.data[3][2] * unitScale});
+    return out;
+}
+
+/// The rotation of a Unity linear part, through the exporter's own polar decomposition.
+Quaternion PolarRotation(const Mat3d& L) {
+    Matrix44f m = Matrix44f::identity();
+    for (int i = 0; i < 3; ++i) {
+        Vec3d e{};
+        e[i] = 1;
+        const Vec3d row = FromU(MulV(L, ToU(e)));
+        for (int c = 0; c < 3; ++c)
+            m.data[i][c] = static_cast<f32>(row[c]);
+    }
+    return DecomposeToUnity(UnitySpace{1.0f}, m).r;
+}
+
+f64 Norm(const Mat3d& L) {
+    f64 n = 0;
+    for (const Vec3d& row : L)
+        for (const f64 x : row)
+            n += x * x;
+    return std::sqrt(n);
+}
+
+} // namespace
+
+TEST_CASE("node world transforms match the hierarchy", "[unity]") {
+    TempDir temp;
+    Exported e = ExportedModel(uf::AnimatedEffect(), temp.path);
+    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value& nodes = doc.arrayOf("nodes");
+    const mdx::Model& model = e.adapter.SourceModel();
+    REQUIRE(nodes.size() == 6);
+    const json::Value& sequences = doc.arrayOf("sequences");
+    const json::Value& globals = doc.arrayOf("globalSequences");
+    REQUIRE(sequences.size() == model.sequences.size());
+    REQUIRE(globals.size() == model.globalSequences.size());
+    std::vector<ClipCurves> globalClips;
+    for (usize k = 0; k < globals.size(); ++k)
+        globalClips.push_back(ReadClip(globals.at(k)));
+
+    io::MdxHierarchy hierarchy;
+    hierarchy.Build(model);
+    const f64 unitScale = UnityExportOptions{}.unitScale;
+    std::vector<i32> hierarchyIndex(nodes.size()), parents(nodes.size());
+    std::vector<std::array<f32, 10>> bind(nodes.size());
+    for (usize i = 0; i < nodes.size(); ++i) {
+        hierarchyIndex[i] = hierarchy.ObjectIdToNodeIndex(static_cast<i32>(i));
+        REQUIRE(hierarchyIndex[i] >= 0);
+        parents[i] = static_cast<i32>(nodes.at(i).numberOf("parent"));
+        REQUIRE(parents[i] < static_cast<i32>(i));
+        const json::Value& b = Obj(nodes.at(i), "bind");
+        for (int c = 0; c < 3; ++c) {
+            bind[i][c] = static_cast<f32>(b.arrayOf("t").at(c).asNumber());
+            bind[i][7 + c] = static_cast<f32>(b.arrayOf("s").at(c).asNumber());
+        }
+        for (int c = 0; c < 4; ++c)
+            bind[i][3 + c] = static_cast<f32>(b.arrayOf("r").at(c).asNumber());
+    }
+
+    for (usize q = 0; q < model.sequences.size(); ++q) {
+        const mdx::Sequence& seq = model.sequences[q];
+        const i32 start = static_cast<i32>(seq.intervalStart), end = static_cast<i32>(seq.intervalEnd);
+        const ClipCurves clip = ReadClip(sequences.at(q));
+        std::vector<Matrix44f> bones, all;
+        f64 worstPos = 0, worstAngle = 0;
+        usize misses = 0;
+        std::string firstMiss;
+        for (i64 n = 0; n < 1000; ++n) {
+            const i32 tau = static_cast<i32>(n * (end - start) / 999);
+            const i32 global = static_cast<i32>((n * 37) % 5000); // a clock of its own
+            hierarchy.Evaluate(start + tau, start, end, model.globalSequences, bones, all, nullptr, global);
+            std::vector<Affine> world(nodes.size());
+            for (usize i = 0; i < nodes.size(); ++i) {
+                // The node's local T, R, S: from this clip, else the global sequence's, else bind.
+                std::array<f64, 10> v{};
+                for (int p = 0; p < 10; ++p) {
+                    v[p] = bind[i][p];
+                    if (const UnityCurve* c = clip.Find(static_cast<u32>(i), p)) {
+                        v[p] = uf::EvalUnityCurve(*c, static_cast<f32>(tau) / 1000.0f);
+                        continue;
+                    }
+                    for (usize k = 0; k < globalClips.size(); ++k) {
+                        if (const UnityCurve* c = globalClips[k].Find(static_cast<u32>(i), p)) {
+                            const io::TrackTime gt = io::GlobalSequenceTime(static_cast<u32>(k), model.globalSequences,
+                                                                            start + tau, start, end, global);
+                            v[p] = uf::EvalUnityCurve(*c, static_cast<f32>(gt.time) / 1000.0f);
+                        }
+                    }
+                }
+                const f64 qn = std::sqrt(v[3] * v[3] + v[4] * v[4] + v[5] * v[5] + v[6] * v[6]);
+                REQUIRE(qn > 0.5);
+                Mat3d L = QuatMatrix(v[3] / qn, v[4] / qn, v[5] / qn, v[6] / qn);
+                for (int r = 0; r < 3; ++r)
+                    for (int c = 0; c < 3; ++c)
+                        L[r][c] *= v[7 + c];
+                const Vec3d t{v[0], v[1], v[2]};
+                if (parents[i] < 0) {
+                    world[i] = {L, t};
+                } else {
+                    const Affine& parent = world[static_cast<usize>(parents[i])];
+                    const Vec3d moved = MulV(parent.L, t);
+                    world[i] = {MulM(parent.L, L),
+                                {parent.p[0] + moved[0], parent.p[1] + moved[1], parent.p[2] + moved[2]}};
+                }
+
+                const io::HierarchyNode& h = hierarchy.Nodes()[static_cast<usize>(hierarchyIndex[i])];
+                const Affine want = UnityFromFrame(io::FrameFromSkin(all[static_cast<usize>(hierarchyIndex[i])], h.pivot),
+                                                   unitScale);
+                f64 pos = 0;
+                for (int c = 0; c < 3; ++c)
+                    pos = std::max(pos, std::abs(world[i].p[c] - want.p[c]));
+                const f64 angle = AngleDeg(PolarRotation(world[i].L), PolarRotation(want.L));
+                // The linear part as a whole, scale included: a 0.05 degree turn of it moves an entry by |L| * 0.05 deg.
+                f64 linear = 0;
+                for (int r = 0; r < 3; ++r)
+                    for (int c = 0; c < 3; ++c)
+                        linear = std::max(linear, std::abs(world[i].L[r][c] - want.L[r][c]));
+                const bool ok = pos <= 1e-5 && angle <= 0.05 && linear <= Norm(want.L) * 0.05 * kPi / 180 + 1e-5;
+                worstPos = std::max(worstPos, pos);
+                worstAngle = std::max(worstAngle, angle);
+                if (!ok && misses++ == 0)
+                    firstMiss = nodes.at(i).stringOf("name") + " at " + std::to_string(tau) + " ms: position " +
+                                std::to_string(pos) + ", angle " + std::to_string(angle) + ", linear " +
+                                std::to_string(linear);
+            }
+        }
+        INFO(seq.name << ": worst position " << worstPos << ", worst angle " << worstAngle << "; first miss "
+                      << firstMiss);
+        CHECK(misses == 0);
+    }
+}
+
+TEST_CASE("rotation reduction stays within tolerance", "[unity]") {
+    const UnityExportOptions options;
+    const SeqWindow w{1000, 3000};
+    const auto quat = [](Vector3f axis, f32 deg) { return uf::AxisAngle(axis, deg); };
+    const std::vector<i32> times{1000, 1400, 1900, 2300, 3000};
+    const std::vector<Quaternion> values{quat({0, 0, 1}, 0), quat({0, 0, 1}, 80), quat({1, 1, 0}, 120),
+                                         quat({1, 0, 1}, -60), quat({0, 1, 0}, 30)};
+    std::vector<Quaternion> inTans, outTans;
+    for (usize k = 0; k < values.size(); ++k) {
+        inTans.push_back(Mul(values[k], quat({1, 0, 0}, 15)));
+        outTans.push_back(Mul(values[k], quat({0, 1, 0}, -20)));
+    }
+    for (const Interp interp : {Interp::Linear, Interp::Hermite, Interp::Bezier}) {
+        INFO("interp " << static_cast<u32>(interp));
+        const auto track = MakeTrack<Quaternion>(interp, times, values, inTans, outTans);
+        const std::array<UnityCurve, 4> curves = BakeRotation(track, w, options);
+        const usize samples = static_cast<usize>((w.endMs - w.startMs) * options.rotationSampleHz / 1000) + 1;
+        for (const UnityCurve& c : curves) {
+            REQUIRE(c.size() == curves[0].size());
+            CHECK(c.size() < samples);
+        }
+        f32 worst = 0;
+        for (i64 n = 0; n < 1000; ++n) {
+            const i32 ms = w.startMs + static_cast<i32>(n * (w.endMs - w.startMs) / 999);
+            const f32 t = ClipTime(w, ms);
+            const Quaternion got{uf::EvalUnityCurve(curves[0], t), uf::EvalUnityCurve(curves[1], t),
+                                 uf::EvalUnityCurve(curves[2], t), uf::EvalUnityCurve(curves[3], t)};
+            const f32 len = std::sqrt(got.x * got.x + got.y * got.y + got.z * got.z + got.w * got.w);
+            const Quaternion unit{got.x / len, got.y / len, got.z / len, got.w / len};
+            const Quaternion want =
+                ToUnityRotation(io::EvaluateTrackQuat(track, ms, w.startMs, w.endMs, Quaternion{0, 0, 0, 1}));
+            worst = std::max(worst, AngleDeg(unit, want));
+        }
+        INFO("worst " << worst << " deg over " << curves[0].size() << " keys");
+        CHECK(worst <= options.rotationToleranceDeg);
+    }
+}
+
+TEST_CASE("zero-length sequences bake to a constant clip", "[unity]") {
+    TempDir temp;
+    mdx::Model model = uf::AnimatedEffect();
+    model.sequences[1].intervalStart = model.sequences[1].intervalEnd = 1500;
+    model.globalSequences.push_back(0);
+    mdx::Track<Vector3f>& scale = model.bones[2].node.scalingTracks; // Hand
+    scale.globalSequenceId = 1;
+    ExportedModel(std::move(model), temp.path);
+    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const auto check = [](const json::Value& clip) {
+        INFO(clip.stringOf("name"));
+        CHECK(clip.numberOf("length") == Approx(1.0 / 60.0).epsilon(0).margin(1e-7));
+        const json::Value& curves = clip.arrayOf("curves");
+        CHECK(curves.size() > 0);
+        for (usize c = 0; c < curves.size(); ++c) {
+            const UnityCurve curve = CurveFromJson(curves.at(c).arrayOf("keys"));
+            REQUIRE(curve.size() == 1);
+            CHECK(std::isfinite(curve[0].time));
+            CHECK(std::isfinite(curve[0].value));
+            CHECK(std::isfinite(curve[0].inSlope));
+            CHECK(std::isfinite(curve[0].outSlope));
+        }
+    };
+    check(doc.arrayOf("sequences").at(1));
+    REQUIRE(doc.arrayOf("globalSequences").size() == 2);
+    check(doc.arrayOf("globalSequences").at(1));
+}
+
+TEST_CASE("sequence metadata", "[unity]") {
+    TempDir temp;
+    ExportedModel(uf::AnimatedEffect(), temp.path);
+    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value& sequences = doc.arrayOf("sequences");
+    REQUIRE(sequences.size() == 2);
+    const json::Value& birth = sequences.at(0);
+    const json::Value& stand = sequences.at(1);
+    CHECK(birth.stringOf("name") == "Birth");
+    CHECK_FALSE(birth.boolOf("loop"));
+    CHECK(birth.numberOf("length") == Approx(1.0).epsilon(0).margin(1e-7));
+    CHECK(birth.numberOf("rarity") == Approx(0.25).epsilon(0).margin(1e-7));
+    CHECK(birth.numberOf("moveSpeed") == Approx(150.0).epsilon(0).margin(1e-5));
+    CHECK(stand.stringOf("name") == "Stand");
+    CHECK(stand.boolOf("loop"));
+    CHECK(stand.numberOf("length") == Approx(2.0).epsilon(0).margin(1e-7));
+    CHECK(stand.numberOf("rarity") == Approx(0.0).epsilon(0).margin(1e-7));
+    CHECK(stand.numberOf("moveSpeed") == Approx(270.0).epsilon(0).margin(1e-5));
+    CHECK(birth.arrayOf("materialCurves").size() == 0);
+
+    const json::Value& globals = doc.arrayOf("globalSequences");
+    REQUIRE(globals.size() == 1);
+    CHECK(globals.at(0).stringOf("name") == "globalSequence_0");
+    CHECK(globals.at(0).boolOf("loop"));
+    CHECK(globals.at(0).numberOf("length") == Approx(1.2).epsilon(0).margin(1e-7));
+    // Spin (node 5) runs on the global sequence alone; Base (node 0) on the sequences alone.
+    const ClipCurves global = ReadClip(globals.at(0));
+    const ClipCurves birthCurves = ReadClip(birth);
+    CHECK(global.Find(5, 0) != nullptr);
+    CHECK(global.Find(5, 3) != nullptr);
+    CHECK(birthCurves.Find(5, 0) == nullptr);
+    CHECK(birthCurves.Find(5, 3) == nullptr);
+    CHECK(birthCurves.Find(0, 0) != nullptr);
+    CHECK(global.Find(0, 0) == nullptr);
+    // Free (node 4) has DontInheritRotation: every property is resampled.
+    for (int p = 0; p < 10; ++p)
+        CHECK(birthCurves.Find(4, p) != nullptr);
+}
+
+TEST_CASE("clip picks drop and rename sequences", "[unity]") {
+    TempDir temp;
+    Exported e(uf::AnimatedEffect());
+    ExportSubject subject;
+    subject.source = &e.adapter;
+    subject.provider = &e.provider;
+    subject.outPath = temp.path;
+    subject.modelName = "quad";
+    UnityExportOptions options;
+    options.clips = {{0, false, {}}, {1, true, "Idle"}};
+    const UnityExportResult result = ExportModelAsUnity(subject, options);
+    INFO(result.error);
+    REQUIRE(result.ok);
+    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value& sequences = doc.arrayOf("sequences");
+    REQUIRE(sequences.size() == 1);
+    CHECK(sequences.at(0).stringOf("name") == "Idle");
+    CHECK(sequences.at(0).numberOf("length") == Approx(2.0).epsilon(0).margin(1e-7));
+}
+
+TEST_CASE("a step key round-trips through the json", "[unity]") {
+    const f32 inf = std::numeric_limits<f32>::infinity();
+    const UnityCurve curve{{0.0f, 1.0f, 0.0f, inf}, {0.5f, 2.0f, -inf, 0.25f}};
+    const json::ParseResult parsed = json::Parse(json::Write(CurveToJson(curve)));
+    REQUIRE(parsed.ok());
+    const json::Value& keys = *parsed.value;
+    REQUIRE(keys.size() == 2);
+    REQUIRE(keys.at(0).at(3).isString());
+    CHECK(keys.at(0).at(3).asString() == "inf");
+    REQUIRE(keys.at(1).at(2).isString());
+    CHECK(keys.at(1).at(2).asString() == "-inf");
+    CHECK(keys.at(1).at(3).isNumber());
+    const UnityCurve back = CurveFromJson(keys);
+    REQUIRE(back.size() == 2);
+    CHECK(back[0].outSlope == inf);
+    CHECK(back[1].inSlope == -inf);
+    CHECK(back[1].outSlope == 0.25f);
+    CHECK(back[1].value == 2.0f);
+    // The step holds the first key over the span.
+    CHECK(uf::EvalUnityCurve(back, 0.4f) == 1.0f);
 }

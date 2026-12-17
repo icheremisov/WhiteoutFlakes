@@ -1,4 +1,5 @@
 #include "unity_export.h"
+#include "unity_clips.h"
 #include "unity_nodes.h"
 #include "unity_report.h"
 #include "unity_space.h"
@@ -235,7 +236,17 @@ UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityEx
     doc.set("textures", std::move(textures));
     doc.set("nodes", NodesJson(nodeTable));
     doc.set("geosets", GeosetsJson(nodeTable));
-    for (const char* key : {"layers", "sequences", "globalSequences", "cameras"})
+    const UnitySpace space{options.unitScale};
+    const auto clipsJson = [](const std::vector<UnityClip>& clips) {
+        json::Value out = json::Value::array();
+        for (const UnityClip& clip : clips)
+            out.push(ClipToJson(clip));
+        return out;
+    };
+    const mdx::Model& source = adapter->SourceModel();
+    doc.set("sequences", clipsJson(BakeSequences(source, nodeTable, space, options, report)));
+    doc.set("globalSequences", clipsJson(BakeGlobalSequences(source, nodeTable, space, options, report)));
+    for (const char* key : {"layers", "cameras"})
         doc.set(key, json::Value::array());
     json::Value lines = json::Value::array();
     std::string reportText;

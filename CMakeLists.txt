@@ -2239,6 +2239,7 @@ add_library(WhiteoutFlakesConvert STATIC
     tools/editor/export/interchange_export.cpp
     tools/editor/export/fbx_export.cpp
     # "Export to Unity": the package the wc3-effects importer reads.
+    tools/editor/export/unity/unity_clips.cpp
     tools/editor/export/unity/unity_curves.cpp
     tools/editor/export/unity/unity_export.cpp
     tools/editor/export/unity/unity_nodes.cpp

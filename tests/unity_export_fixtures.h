@@ -9,6 +9,7 @@
 #include <whiteout/textures/png/writer.h>
 #include <whiteout/textures/texture.h>
 
+#include <cmath>
 #include <map>
 #include <string>
 #include <vector>
@@ -182,6 +183,133 @@ inline mdx::Model HierarchyEffect() {
 
     model.pivotPoints = {Vector3f{10, 0, 5},  Vector3f{14, 20, -3}, Vector3f{12, 26, 30}, Vector3f{1, 2, 3},
                          Vector3f{5, -5, 40}, Vector3f{0, 0, 41},   Vector3f{2, 3, 4}};
+    return model;
+}
+
+/// A track of @p interp over @p times; @p inTans / @p outTans only for Hermite and Bezier.
+template <typename T>
+mdx::Track<T> FixtureTrack(mdx::InterpolationType interp, const std::vector<i32>& times, const std::vector<T>& values,
+                           const std::vector<T>& inTans = {}, const std::vector<T>& outTans = {}) {
+    mdx::Track<T> track;
+    track.isUsed = true;
+    track.interpolationType = interp;
+    track.keyCount = static_cast<u32>(times.size());
+    for (usize i = 0; i < times.size(); ++i) {
+        track.timestamps.push_back(static_cast<u32>(times[i]));
+        track.keys_data.push_back(values[i]);
+        if (mdx::isSmoothInterpolation(interp)) {
+            track.keys_data.push_back(inTans[i]);
+            track.keys_data.push_back(outTans[i]);
+        }
+    }
+    return track;
+}
+
+/// @p degrees about @p axis (any length).
+inline Quaternion AxisAngle(Vector3f axis, f32 degrees) {
+    const f32 n = std::sqrt(axis.x * axis.x + axis.y * axis.y + axis.z * axis.z);
+    const f32 h = degrees * 3.14159265358979f / 360.0f;
+    const f32 s = std::sin(h) / n;
+    return {axis.x * s, axis.y * s, axis.z * s, std::cos(h)};
+}
+
+/// QuadEffect re-rigged as a moving chain, without billboards (their pose reads the camera):
+///   0 Base   root, Hermite translation
+///   1 Arm    under Base, Linear rotation
+///   2 Hand   under Arm, Bezier non-uniform scale
+///   3 Finger under Hand, Linear rotation (a rotation under a non-uniform scale)
+///   4 Free   under Arm, DontInheritRotation, Hermite translation keyed off the window edges
+///   5 Spin   under Base, Linear rotation and Hermite translation on global sequence 0 (1200 ms)
+/// Birth 0-1000 (non-looping, rarity 0.25, moveSpeed 150) and Stand 1000-3000
+/// (looping, moveSpeed 270). Neighbouring rotation keys stay within 51 degrees,
+/// where Warcraft III and Unity both nlerp, and spans are 100 ms or longer.
+inline mdx::Model AnimatedEffect() {
+    using I = mdx::InterpolationType;
+    mdx::Model model = QuadEffect();
+    model.sequences.clear();
+    const auto sequence = [&](const char* name, u32 from, u32 to, bool loops, f32 rarity, f32 moveSpeed) {
+        mdx::Sequence seq;
+        seq.name = name;
+        seq.intervalStart = from;
+        seq.intervalEnd = to;
+        seq.flags = loops ? mdx::Sequence::Flag::None : mdx::Sequence::Flag::NonLooping;
+        seq.rarity = rarity;
+        seq.moveSpeed = moveSpeed;
+        seq.extent = model.modelExtent;
+        model.sequences.push_back(seq);
+    };
+    sequence("Birth", 0, 1000, false, 0.25f, 150.0f);
+    sequence("Stand", 1000, 3000, true, 0.0f, 270.0f);
+    model.globalSequences = {1200};
+
+    mdx::Node& base = model.bones[0].node;
+    base.name = "Base";
+    base.translationTracks = FixtureTrack<Vector3f>(
+        I::Hermite, {0, 400, 1000, 1700, 2500, 3000},
+        {{0, 0, 0}, {5, -3, 2}, {0, 0, 0}, {-6, 2, 7}, {3, 3, 3}, {0, 0, 0}},
+        {{0, 0, 0}, {4, 1, -2}, {-3, 0, 1}, {2, 2, 2}, {-5, 1, 0}, {1, 0, 0}},
+        {{6, -2, 1}, {4, 1, -2}, {2, 1, 3}, {2, 2, 2}, {-5, 1, 0}, {0, 0, 0}});
+
+    const auto node = [](auto& chunk, const char* name, u32 id, u32 parent, mdx::Node::NodeFlag flags,
+                         mdx::Node::NodeType type) {
+        chunk.node.name = name;
+        chunk.node.objectId = id;
+        chunk.node.parentId = parent;
+        chunk.node.flags = flags;
+        chunk.node.type = type;
+    };
+    mdx::Bone arm;
+    node(arm, "Arm", 1, 0, mdx::Node::NodeFlag::None, mdx::Node::NodeType::Bone);
+    arm.geosetId = mdx::Bone::MULTIPLE_GEOSETS;
+    arm.node.rotationTracks = FixtureTrack<Quaternion>(
+        I::Linear, {0, 300, 600, 1000, 1500, 2000, 2500, 3000},
+        {Quaternion{0, 0, 0, 1}, AxisAngle({0, 0, 1}, 35), AxisAngle({1, 1, 0}, 20), Quaternion{0, 0, 0, 1},
+         AxisAngle({0, 1, 0}, -30), AxisAngle({1, 0, 1}, 40), AxisAngle({0, 0, 1}, 10), Quaternion{0, 0, 0, 1}});
+    model.bones.push_back(arm);
+
+    mdx::Bone hand;
+    node(hand, "Hand", 2, 1, mdx::Node::NodeFlag::None, mdx::Node::NodeType::Bone);
+    hand.geosetId = mdx::Bone::MULTIPLE_GEOSETS;
+    hand.node.scalingTracks = FixtureTrack<Vector3f>(
+        I::Bezier, {0, 500, 1000, 2000, 3000},
+        {{1, 1, 1}, {1.5f, 0.8f, 1.2f}, {1, 1, 1}, {0.7f, 1.3f, 1}, {1, 1, 1}},
+        {{1, 1, 1}, {1.3f, 0.9f, 1.1f}, {1.1f, 0.95f, 1}, {0.8f, 1.2f, 1}, {0.9f, 1.1f, 1}},
+        {{1.2f, 0.9f, 1.1f}, {1.6f, 0.7f, 1.25f}, {0.9f, 1.1f, 1}, {0.6f, 1.4f, 1}, {1, 1, 1}});
+    model.bones.push_back(hand);
+
+    mdx::Bone free;
+    node(free, "Free", 4, 1, mdx::Node::NodeFlag::DontInheritRotation, mdx::Node::NodeType::Bone);
+    free.geosetId = mdx::Bone::MULTIPLE_GEOSETS;
+    free.node.translationTracks = FixtureTrack<Vector3f>(
+        I::Hermite, {100, 500, 900, 1300, 2000, 2800},
+        {{0, 0, 0}, {2, 4, -1}, {1, 0, 1}, {-3, 2, 0}, {0, -4, 2}, {1, 1, 1}},
+        {{0, 0, 0}, {1, 1, 0}, {0, -1, 0}, {2, 0, 1}, {0, 0, 0}, {-1, 0, 0}},
+        {{1, 2, 0}, {1, 1, 0}, {0, -1, 0}, {2, 0, 1}, {0, 0, 0}, {0, 0, 0}});
+    model.bones.push_back(free);
+
+    mdx::Helper finger;
+    node(finger, "Finger", 3, 2, mdx::Node::NodeFlag::None, mdx::Node::NodeType::Helper);
+    finger.node.rotationTracks = FixtureTrack<Quaternion>(
+        I::Linear, {0, 500, 1000, 1800, 3000},
+        {Quaternion{0, 0, 0, 1}, AxisAngle({1, 0, 0}, 40), Quaternion{0, 0, 0, 1}, AxisAngle({0, 1, 1}, -35),
+         Quaternion{0, 0, 0, 1}});
+    model.helpers.push_back(finger);
+
+    mdx::Helper spin;
+    node(spin, "Spin", 5, 0, mdx::Node::NodeFlag::None, mdx::Node::NodeType::Helper);
+    spin.node.rotationTracks = FixtureTrack<Quaternion>(
+        I::Linear, {0, 300, 600, 900, 1200},
+        {Quaternion{0, 0, 0, 1}, AxisAngle({0, 0, 1}, 40), AxisAngle({1, 0, 1}, 30), AxisAngle({0, 0, 1}, -10),
+         Quaternion{0, 0, 0, 1}});
+    spin.node.rotationTracks.globalSequenceId = 0;
+    spin.node.translationTracks = FixtureTrack<Vector3f>(I::Hermite, {0, 600, 1200}, {{0, 0, 0}, {0, 0, 6}, {0, 0, 0}},
+                                                         {{0, 0, 0}, {3, 0, 0}, {0, 0, -4}},
+                                                         {{0, 0, 4}, {3, 0, 0}, {0, 0, 0}});
+    spin.node.translationTracks.globalSequenceId = 0;
+    model.helpers.push_back(spin);
+
+    model.pivotPoints = {Vector3f{10, 0, 5}, Vector3f{14, 20, -3}, Vector3f{12, 26, 30},
+                         Vector3f{12, 30, 38}, Vector3f{20, 10, 0}, Vector3f{0, 0, 20}};
     return model;
 }
 

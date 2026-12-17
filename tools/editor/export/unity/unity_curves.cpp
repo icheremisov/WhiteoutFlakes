@@ -4,6 +4,7 @@
 #include "io/mdx_eval_math.h"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 namespace whiteout::flakes::tools::unity_export {
@@ -185,6 +186,26 @@ UnityCurve BakeStep(const mdx::Track<u32>& track, SeqWindow window, u32 defaultV
     for (const auto& k : raw)
         curve.push_back({ClipSeconds(window, k.ms), k.value, kStep, kStep});
     return curve;
+}
+
+::whiteout::models::gltf::json::Value CurveToJson(const UnityCurve& curve) {
+    namespace json = ::whiteout::models::gltf::json;
+    // The writer prints a non-finite number as 0 (json.cpp), which would turn a step into a ramp.
+    const auto number = [](f32 x) {
+        if (std::isinf(x))
+            return json::Value::string(x > 0 ? "inf" : "-inf");
+        return json::Value::number(x);
+    };
+    json::Value keys = json::Value::array();
+    for (const UnityKey& k : curve) {
+        json::Value key = json::Value::array();
+        key.push(number(k.time));
+        key.push(number(k.value));
+        key.push(number(k.inSlope));
+        key.push(number(k.outSlope));
+        keys.push(std::move(key));
+    }
+    return keys;
 }
 
 } // namespace whiteout::flakes::tools::unity_export
