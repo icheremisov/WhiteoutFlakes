@@ -7,10 +7,12 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "export/unity/unity_curves.h"
 #include "export/unity/unity_export.h"
 #include "export/unity/unity_nodes.h"
 #include "export/unity/unity_space.h"
 #include "io/mdx_animation.h"
+#include "unity_curve_eval.h"
 #include "unity_export_fixtures.h"
 
 #include "whiteout/flakes/util/path_utf8.h"
@@ -647,4 +649,285 @@ TEST_CASE("billboard flags are carried", "[unity]") {
     CHECK(Obj(*arm, "billboard").stringOf("mode") == "none");
     CHECK_FALSE(Obj(*glow, "billboard").boolOf("cameraAnchored"));
     CHECK_FALSE(Obj(*arm, "dontInherit").boolOf("t"));
+}
+
+// ---- Curves: WC3 tracks as Unity keys ------------------------------------------
+
+namespace {
+
+using Interp = mdx::InterpolationType;
+
+template <typename T>
+mdx::Track<T> MakeTrack(Interp interp, const std::vector<i32>& times, const std::vector<T>& values,
+                        const std::vector<T>& inTans = {}, const std::vector<T>& outTans = {}) {
+    mdx::Track<T> track;
+    track.isUsed = true;
+    track.interpolationType = interp;
+    track.keyCount = times.size();
+    for (usize i = 0; i < times.size(); ++i) {
+        track.timestamps.push_back(static_cast<u32>(times[i]));
+        track.keys_data.push_back(values[i]);
+        if (mdx::isSmoothInterpolation(interp)) {
+            track.keys_data.push_back(inTans[i]);
+            track.keys_data.push_back(outTans[i]);
+        }
+    }
+    return track;
+}
+
+/// @p count ascending key times in [from, to], at least @p gap apart; the first
+/// is @p from and the last @p to when asked.
+std::vector<i32> RandomTimes(std::mt19937& rng, usize count, i32 from, i32 to, i32 gap, bool pinFrom,
+                             bool pinTo) {
+    const i32 slack = (to - from) - static_cast<i32>(count - 1) * gap;
+    std::uniform_int_distribution<i32> offset(0, slack);
+    std::vector<i32> times(count);
+    for (i32& t : times)
+        t = offset(rng);
+    std::sort(times.begin(), times.end());
+    for (usize i = 0; i < count; ++i)
+        times[i] += from + static_cast<i32>(i) * gap;
+    if (pinFrom)
+        times.front() = from;
+    if (pinTo)
+        times.back() = to;
+    return times;
+}
+
+SeqWindow RandomWindow(std::mt19937& rng) {
+    std::uniform_int_distribution<i32> start(0, 3000), length(1200, 2500);
+    const i32 s = start(rng);
+    return {s, s + length(rng)};
+}
+
+/// Key times for a random track in @p w: about half key the window's edges,
+/// the rest leave the wrap before the first key and after the last.
+///
+/// Spans are kept 100 ms or longer, as an effect's are: Unity holds a key's
+/// time as f32 seconds, which moves a sample by about ulp(t) / span along it,
+/// and on a steep span shorter than that the move alone passes 1e-5.
+std::vector<i32> RandomWindowTimes(std::mt19937& rng, SeqWindow w) {
+    std::uniform_int_distribution<int> count(2, 6), inset(100, 300);
+    std::bernoulli_distribution pin(0.5);
+    const bool pinStart = pin(rng), pinEnd = pin(rng);
+    const i32 from = pinStart ? w.startMs : w.startMs + inset(rng);
+    const i32 to = pinEnd ? w.endMs : w.endMs - inset(rng);
+    return RandomTimes(rng, static_cast<usize>(count(rng)), from, to, 100, true, true);
+}
+
+/// A clip's time for track time @p ms, as the curves key it.
+f32 ClipTime(SeqWindow w, i32 ms) {
+    return static_cast<f32>(ms - w.startMs) / 1000.0f;
+}
+
+/// 1000 times across the window, plus every key in it and its neighbours.
+std::vector<i32> SampleTimes(SeqWindow w, const std::vector<u32>& keyTimes) {
+    std::vector<i32> ms;
+    for (i64 i = 0; i < 1000; ++i)
+        ms.push_back(w.startMs + static_cast<i32>(i * (w.endMs - w.startMs) / 999));
+    for (const u32 stored : keyTimes)
+        for (const i32 t : {mdx::keyTime(stored) - 1, mdx::keyTime(stored), mdx::keyTime(stored) + 1})
+            if (t >= w.startMs && t <= w.endMs)
+                ms.push_back(t);
+    return ms;
+}
+
+/// Every sample of @p curve against @p want, within @p tolerance of it.
+template <typename Want, typename Tolerance>
+void CheckCurve(const UnityCurve& curve, SeqWindow w, const std::vector<i32>& times, Want want,
+                Tolerance tolerance) {
+    REQUIRE_FALSE(curve.empty());
+    CHECK(curve.front().time == 0.0f);
+    for (usize k = 1; k < curve.size(); ++k)
+        CHECK(curve[k - 1].time < curve[k].time);
+    CHECK(curve.back().time <= ClipTime(w, w.endMs));
+    usize misses = 0;
+    i32 firstMiss = 0;
+    f32 gotAt = 0, wantAt = 0;
+    for (const i32 ms : times) {
+        const f32 expected = want(ms);
+        const f32 got = uf::EvalUnityCurve(curve, ClipTime(w, ms));
+        if (!(std::abs(got - expected) <= tolerance(expected))) {
+            if (misses++ == 0) {
+                firstMiss = ms;
+                gotAt = got;
+                wantAt = expected;
+            }
+        }
+    }
+    INFO("window [" << w.startMs << ", " << w.endMs << "], first miss at " << firstMiss << " ms: got "
+                    << gotAt << ", want " << wantAt);
+    CHECK(misses == 0);
+}
+
+f32 RelativeTolerance(f32 v) {
+    return 1e-5f * std::max(1.0f, std::abs(v));
+}
+
+} // namespace
+
+TEST_CASE("hermite and bezier match the renderer", "[unity]") {
+    for (const Interp interp : {Interp::None, Interp::Linear, Interp::Hermite, Interp::Bezier}) {
+        std::mt19937 rng(20261217u + static_cast<u32>(interp));
+        std::uniform_real_distribution<f32> value(-1.0f, 1.0f), tangent(-2.0f, 2.0f), handle(-0.75f, 0.75f);
+        for (int n = 0; n < 100; ++n) {
+            const SeqWindow w = RandomWindow(rng);
+            const std::vector<i32> times = RandomWindowTimes(rng, w);
+            std::vector<f32> values, inTans, outTans;
+            for (usize k = 0; k < times.size(); ++k) {
+                values.push_back(value(rng));
+                // Hermite tangents are derivatives; Bezier ones are control points by the key.
+                inTans.push_back(interp == Interp::Bezier ? values.back() + handle(rng) : tangent(rng));
+                outTans.push_back(interp == Interp::Bezier ? values.back() + handle(rng) : tangent(rng));
+            }
+            const auto track = MakeTrack<f32>(interp, times, values, inTans, outTans);
+            const f32 def = value(rng);
+            const f32 scale = n % 4 == 3 ? -0.5f : 1.0f;
+            INFO("interp " << static_cast<u32>(interp) << ", track " << n << ", scale " << scale);
+            CheckCurve(BakeScalar(track, w, def, scale), w, SampleTimes(w, track.timestamps),
+                       [&](i32 ms) { return io::EvaluateTrackF32(track, ms, w.startMs, w.endMs, def) * scale; },
+                       RelativeTolerance);
+        }
+    }
+}
+
+TEST_CASE("vector tracks map per component", "[unity]") {
+    const UnitySpace space{1.0f / 128.0f};
+    const auto map = [&](Vector3f v) { return ToUnityPosition(space, v); };
+    for (const Interp interp : {Interp::Linear, Interp::Hermite, Interp::Bezier}) {
+        std::mt19937 rng(7u + static_cast<u32>(interp));
+        // Track units: a 128-unit swing is one Unity metre.
+        std::uniform_real_distribution<f32> value(-128.0f, 128.0f), tangent(-256.0f, 256.0f),
+            handle(-96.0f, 96.0f);
+        const auto random3 = [&](auto& dist) { return Vector3f{dist(rng), dist(rng), dist(rng)}; };
+        for (int n = 0; n < 50; ++n) {
+            const SeqWindow w = RandomWindow(rng);
+            const std::vector<i32> times = RandomWindowTimes(rng, w);
+            std::vector<Vector3f> values, inTans, outTans;
+            for (usize k = 0; k < times.size(); ++k) {
+                values.push_back(random3(value));
+                inTans.push_back(interp == Interp::Bezier ? values.back() + random3(handle) : random3(tangent));
+                outTans.push_back(interp == Interp::Bezier ? values.back() + random3(handle) : random3(tangent));
+            }
+            const auto track = MakeTrack<Vector3f>(interp, times, values, inTans, outTans);
+            const Vector3f def = random3(value);
+            const std::array<UnityCurve, 3> curves = BakeVector(track, w, def, map);
+            for (int c = 0; c < 3; ++c) {
+                INFO("interp " << static_cast<u32>(interp) << ", track " << n << ", component " << c);
+                CheckCurve(curves[c], w, SampleTimes(w, track.timestamps),
+                           [&](i32 ms) {
+                               const Vector3f v = map(io::EvaluateTrackVec3(track, ms, w.startMs, w.endMs, def));
+                               return c == 0 ? v.x : c == 1 ? v.y : v.z;
+                           },
+                           [](f32) { return 1e-5f; });
+            }
+        }
+    }
+}
+
+TEST_CASE("step tracks hold the lower key", "[unity]") {
+    std::mt19937 rng(42);
+    std::uniform_int_distribution<u32> textureId(0, 7);
+    for (const Interp interp : {Interp::None, Interp::Linear}) {
+        for (int n = 0; n < 50; ++n) {
+            const SeqWindow w = RandomWindow(rng);
+            const std::vector<i32> times = RandomWindowTimes(rng, w);
+            std::vector<u32> values;
+            for (usize k = 0; k < times.size(); ++k)
+                values.push_back(textureId(rng));
+            const auto track = MakeTrack<u32>(interp, times, values);
+            const UnityCurve curve = BakeStep(track, w, 9u);
+            INFO("interp " << static_cast<u32>(interp) << ", track " << n);
+            CheckCurve(curve, w, SampleTimes(w, track.timestamps),
+                       [&](i32 ms) { return static_cast<f32>(io::EvaluateTrackU32(track, ms, w.startMs, w.endMs, 9u)); },
+                       [](f32) { return 0.0f; });
+        }
+    }
+}
+
+TEST_CASE("default value when keys live only in another sequence", "[unity]") {
+    const SeqWindow stand{0, 1000};
+    const SeqWindow birth{2000, 3000};
+    const auto alpha = MakeTrack<f32>(Interp::Linear, {0, 500, 1000}, {0.0f, 0.5f, 0.25f});
+    REQUIRE(io::EvaluateTrackF32(alpha, 2500, birth.startMs, birth.endMs, 1.0f) == 1.0f);
+
+    const UnityCurve curve = BakeScalar(alpha, birth, 1.0f);
+    REQUIRE(curve.size() == 1);
+    CHECK(curve[0].time == 0.0f);
+    CHECK(curve[0].value == 1.0f);
+
+    CHECK(BakeScalar(alpha, stand, 1.0f).size() > 1);
+    const UnityCurve zeroLength = BakeScalar(alpha, {500, 500}, 1.0f);
+    REQUIRE(zeroLength.size() == 1);
+    CHECK(zeroLength[0].value == 0.5f);
+    const mdx::Track<f32> unused;
+    const UnityCurve none = BakeScalar(unused, stand, 0.75f);
+    REQUIRE(none.size() == 1);
+    CHECK(none[0].value == 0.75f);
+}
+
+TEST_CASE("keys outside the window are ignored, edges wrap", "[unity]") {
+    const SeqWindow w{1000, 2000};
+    const auto track = MakeTrack<f32>(Interp::Hermite, {100, 900, 1200, 1600, 1900, 2100, 2500},
+                                      {9.0f, -9.0f, 1.0f, -0.5f, 0.75f, 9.0f, -9.0f},
+                                      {3.0f, 3.0f, 0.5f, -1.0f, 2.0f, 3.0f, 3.0f},
+                                      {-3.0f, -3.0f, 1.5f, 0.25f, -2.0f, -3.0f, -3.0f});
+    const UnityCurve curve = BakeScalar(track, w, 0.0f);
+    REQUIRE(curve.size() >= 2);
+    CHECK(curve.front().time == 0.0f);
+    CHECK(curve.front().value == Approx(io::EvaluateTrackF32(track, w.startMs, w.startMs, w.endMs, 0.0f)));
+    CHECK(curve.back().time == ClipTime(w, w.endMs));
+    CHECK(curve.back().value == Approx(io::EvaluateTrackF32(track, w.endMs, w.startMs, w.endMs, 0.0f)));
+    for (const UnityKey& key : curve) {
+        CHECK(key.time >= 0.0f);
+        CHECK(key.time <= ClipTime(w, w.endMs));
+    }
+    CheckCurve(curve, w, SampleTimes(w, track.timestamps),
+               [&](i32 ms) { return io::EvaluateTrackF32(track, ms, w.startMs, w.endMs, 0.0f); },
+               RelativeTolerance);
+
+    // The jumps: onto a first key one millisecond in, and past two keys sharing a time.
+    for (const Interp interp : {Interp::Linear, Interp::Hermite, Interp::Bezier}) {
+        const auto jumps = MakeTrack<f32>(interp, {500, 1001, 1500, 1500, 1800}, {5.0f, 0.5f, -0.25f, 0.75f, 0.0f},
+                                          {1.0f, 0.25f, 0.5f, -0.5f, 0.0f}, {-1.0f, 0.75f, 0.0f, 1.0f, 0.5f});
+        std::vector<i32> every;
+        for (i32 ms = w.startMs; ms <= w.endMs; ++ms)
+            every.push_back(ms);
+        INFO("interp " << static_cast<u32>(interp));
+        CheckCurve(BakeScalar(jumps, w, 0.0f), w, every,
+                   [&](i32 ms) { return io::EvaluateTrackF32(jumps, ms, w.startMs, w.endMs, 0.0f); },
+                   RelativeTolerance);
+    }
+}
+
+TEST_CASE("global sequence window", "[unity]") {
+    const std::vector<u32> globalSequences{1700};
+    auto track = MakeTrack<f32>(Interp::Bezier, {200, 800, 1500}, {0.25f, 1.0f, -0.5f},
+                                {0.0f, 1.5f, -1.0f}, {0.75f, 0.5f, 0.0f});
+    track.globalSequenceId = 0;
+    const SeqWindow gs{0, static_cast<i32>(globalSequences[0])};
+    const UnityCurve curve = BakeScalar(track, gs, 0.5f);
+
+    // The playing sequence's window does not reach the track; the global clock runs
+    // over three loops and the looping clip plays it from the wrapped time.
+    std::vector<i32> clock;
+    for (i64 i = 0; i < 1000; ++i)
+        clock.push_back(static_cast<i32>(i * 3 * gs.endMs / 1000));
+    usize misses = 0;
+    for (const i32 ms : clock) {
+        const io::TrackTime tt = io::GlobalSequenceTime(track.globalSequenceId, globalSequences, ms, 5000, 6000, -1, false);
+        REQUIRE(tt.start == gs.startMs);
+        REQUIRE(tt.end == gs.endMs);
+        const f32 want = io::EvaluateTrackF32(track, tt.time, tt.start, tt.end, 0.5f);
+        const f32 got = uf::EvalUnityCurve(curve, ClipTime(gs, tt.time));
+        if (!(std::abs(got - want) <= RelativeTolerance(want)))
+            ++misses;
+    }
+    CHECK(misses == 0);
+
+    // A clock held at the loop's end samples the end, which the curve's last key holds.
+    const io::TrackTime end = io::GlobalSequenceTime(track.globalSequenceId, globalSequences, gs.endMs, 5000, 6000, -1, true);
+    REQUIRE(end.time == gs.endMs);
+    CHECK(curve.back().time == ClipTime(gs, gs.endMs));
+    CHECK(curve.back().value == Approx(io::EvaluateTrackF32(track, end.time, end.start, end.end, 0.5f)).epsilon(0).margin(1e-6));
 }
