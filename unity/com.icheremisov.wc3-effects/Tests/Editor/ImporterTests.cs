@@ -293,7 +293,7 @@ namespace Wc3Effects.Tests
                                 $"{e.name} Wc3Color{k}[{c}]");
                 }
                 Assert.AreEqual(background, vfx.GetFloat("Wc3GammaB"), Eps, e.name + " Wc3GammaB");
-                Assert.IsTrue(vfx.GetBool("Wc3AgeJitter"), e.name + " Wc3AgeJitter");
+                Assert.AreEqual(!e.squirt, vfx.GetBool("Wc3AgeJitter"), e.name + " Wc3AgeJitter");
                 Assert.AreEqual(e.squirt, data.emitters[i].squirt, e.name + " squirt");
                 Assert.AreEqual(e.lifeSpan, data.emitters[i].lifeSpan, Eps, e.name + " data lifeSpan");
                 Assert.AreEqual(V3(e.size), vfx.GetVector3("Wc3Size"), e.name + " size");

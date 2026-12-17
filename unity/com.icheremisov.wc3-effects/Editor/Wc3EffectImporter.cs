@@ -16,7 +16,7 @@ namespace Wc3Effects.Editor
     /// same name and the PNGs in <c>textures/</c>: one Renderer per WC3 layer, its materials, the clips.
     /// </summary>
     // Imported after the FBX and the PNGs, which it reads.
-    [ScriptedImporter(3, "wc3fx", 1000)]
+    [ScriptedImporter(4, "wc3fx", 1000)]
     public class Wc3EffectImporter : ScriptedImporter
     {
         // Team colour is baked into the exported PNGs and WC3_REPLACEABLE is never enabled on them, so
@@ -289,8 +289,8 @@ namespace Wc3Effects.Editor
             vfx.SetBool("Wc3HeadOn", e.headOn);
             vfx.SetBool("Wc3TailOn", e.tailOn);
             vfx.SetBool("Wc3XYQuad", e.xyQuad);
-            // WC3 births a particle at a random point inside the frame (age = dt * rand).
-            vfx.SetBool("Wc3AgeJitter", true);
+            // WC3 births a rate particle at a random point inside the frame (age = dt * rand), a squirt's at age 0.
+            vfx.SetBool("Wc3AgeJitter", !e.squirt);
 
             if (go.TryGetComponent<VFXRenderer>(out var renderer))
                 renderer.sortingOrder = e.priorityPlane;
