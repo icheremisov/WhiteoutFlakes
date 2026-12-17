@@ -35,9 +35,10 @@ struct SeqWindow {
 };
 
 /// @p defaultValue is what Warcraft III plays when no key lies in the window.
-/// Values and slopes are multiplied by @p scale.
+/// Values and slopes are multiplied by @p scale. @p stepped holds each key
+/// whatever the interpolation, as the renderer reads a squirt rate.
 UnityCurve BakeScalar(const mdx::Track<f32>& track, SeqWindow window, f32 defaultValue,
-                      f32 scale = 1.0f);
+                      f32 scale = 1.0f, bool stepped = false);
 /// @p map takes a Warcraft III value to Unity's (`ToUnityPosition`, `ToUnityScale`, BGR -> RGB);
 /// it must be affine, since slopes go through it too.
 std::array<UnityCurve, 3> BakeVector(const mdx::Track<Vector3f>& track, SeqWindow window,

@@ -10,6 +10,7 @@
 #include "cli/cli_options.h"
 #include "export/unity/unity_clips.h"
 #include "export/unity/unity_curves.h"
+#include "export/unity/unity_emitters.h"
 #include "export/unity/unity_export.h"
 #include "export/unity/unity_gamma.h"
 #include "export/unity/unity_materials.h"
@@ -23,8 +24,11 @@
 #include "renderer/bls/bls_frame.h"
 #include "renderer/bls/bls_mat_params.h"
 #include "renderer/camera.h"
+#include "renderer/particle/output/particle_material.h"
+#include "renderer/particle/particle_adapters.h"
 #include "unity_curve_eval.h"
 #include "unity_export_fixtures.h"
+#include "unity_pe2_eval.h"
 
 #include "whiteout/flakes/pose_request.h"
 #include "whiteout/flakes/util/path_utf8.h"
@@ -201,10 +205,11 @@ TEST_CASE("package has fbx, wc3fx, png and report", "[unity]") {
     CHECK(PngsIn(temp.path / "textures") == std::vector<std::string>{"Quad.png"});
 
     const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
-    CHECK(doc.u32Of("schemaVersion") == 1);
+    CHECK(doc.u32Of("schemaVersion") == 2);
     CHECK(doc.stringOf("generator") == "WhiteoutFlakes");
     CHECK(doc.f32Of("unitScale") == Approx(1.0 / 128.0));
-    for (const char* key : {"textures", "nodes", "geosets", "layers", "sequences", "globalSequences", "cameras", "report"})
+    for (const char* key :
+         {"textures", "nodes", "geosets", "layers", "emitters", "sequences", "globalSequences", "cameras", "report"})
         CHECK(doc.arrayOf(key).isArray());
 
     // Bind pose only: the animation lives in the .wc3fx.
@@ -301,18 +306,30 @@ TEST_CASE("animated tracks stay out of the fbx", "[unity]") {
     }
 }
 
-TEST_CASE("emitters are listed as not exported", "[unity]") {
+TEST_CASE("report no longer lists PE2 as unexported", "[unity]") {
     TempDir temp;
-    Exported e(uf::QuadEffectWithEmitters());
+    mdx::Model model = uf::QuadEffectWithEmitters();
+    mdx::ParticleEmitter pe1;
+    pe1.node.name = "Spit";
+    pe1.node.objectId = 3;
+    pe1.node.parentId = 0;
+    pe1.node.type = mdx::Node::NodeType::ParticleEmitter;
+    model.particleEmitters.push_back(pe1);
+    model.pivotPoints.push_back(Vector3f{0, 0, 0});
+    Exported e(std::move(model));
     e.provider.files["Textures\\Quad.blp"] = uf::SolidPng();
     const UnityExportResult result = Export(e, temp.path);
     REQUIRE(result.ok);
     const auto has = [&](const std::string& line) {
         return std::find(result.report.begin(), result.report.end(), line) != result.report.end();
     };
-    CHECK(has("node PE2 Sparks: not exported in stage 1"));
+    CHECK_FALSE(has("node PE2 Sparks: not exported in stage 1"));
     CHECK(has("node ribbon Trail: not exported in stage 1"));
+    CHECK(has("node PE1 Spit: not exported in stage 1"));
     CHECK(ReadText(temp.path / "report.txt").find("ribbon Trail: not exported in stage 1") != std::string::npos);
+    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    REQUIRE(doc.arrayOf("emitters").size() == 1);
+    CHECK(doc.arrayOf("emitters").at(0).stringOf("name") == "Sparks");
 }
 
 namespace {
@@ -2200,6 +2217,9 @@ TEST_CASE("unity fixtures are written", "[.fixtures]") {
     fixtures.push_back({"AnimatedEffect", uf::AnimatedEffect()});
     fixtures.push_back({"LayeredEffect", uf::LayeredEffect()});
     fixtures.push_back({"CompareEffect", uf::CompareEffect()});
+    fixtures.push_back({"Pe2BlendEffect", uf::Pe2BlendEffect()});
+    fixtures.push_back({"Pe2AnimatedEffect", uf::Pe2AnimatedEffect()});
+    fixtures.push_back({"Pe2SquirtEffect", uf::Pe2SquirtEffect()});
 
     const textures::Texture gradient = uf::GradientTexture();
     const std::vector<u8> png = textures::png::Writer().write(gradient);
@@ -2355,4 +2375,396 @@ TEST_CASE("cli exports a unity package", "[unity]") {
     REQUIRE(result.ok);
     CHECK(fs::exists(convert.unityPath / "quad.wc3fx"));
     CHECK(fs::exists(convert.unityPath / "quad.fbx"));
+}
+
+namespace {
+
+namespace particle = renderer::particle;
+
+Vector3f Vec3Of(const json::Value& a) {
+    REQUIRE(a.size() == 3);
+    return {a.at(0).asF32(), a.at(1).asF32(), a.at(2).asF32()};
+}
+
+/// The static half of a `.wc3fx` emitter, back into the struct the HLSL mirror reads.
+UnityEmitter EmitterFromJson(const json::Value& e) {
+    UnityEmitter out;
+    out.name = e.stringOf("name");
+    out.node = e.stringOf("node");
+    out.blend = e.stringOf("blend");
+    out.modelSpace = e.boolOf("modelSpace");
+    out.squirt = e.boolOf("squirt");
+    out.midTime = e.f32Of("midTime");
+    out.lifeSpan = e.f32Of("lifeSpan");
+    const json::Value& color = e.arrayOf("color");
+    REQUIRE(color.size() == 3);
+    for (usize k = 0; k < 3; ++k) {
+        const json::Value& c = color.at(k);
+        REQUIRE(c.size() == 4);
+        out.color[k] = {c.at(0).asF32(), c.at(1).asF32(), c.at(2).asF32(), c.at(3).asF32()};
+    }
+    out.size = Vec3Of(e.arrayOf("size"));
+    out.headLife = Vec3Of(e.arrayOf("headLife"));
+    out.headDecay = Vec3Of(e.arrayOf("headDecay"));
+    out.tailLife = Vec3Of(e.arrayOf("tailLife"));
+    out.tailDecay = Vec3Of(e.arrayOf("tailDecay"));
+    const json::Value* local = e.find("local");
+    REQUIRE(local != nullptr);
+    out.local.t = Vec3Of(local->arrayOf("t"));
+    const json::Value& r = local->arrayOf("r");
+    REQUIRE(r.size() == 4);
+    out.local.r = Quaternion{r.at(0).asF32(), r.at(1).asF32(), r.at(2).asF32(), r.at(3).asF32()};
+    out.local.s = Vec3Of(local->arrayOf("s"));
+    return out;
+}
+
+/// Emitter @p i of the PE2 fixture @p model exported, and the desc the renderer builds for it.
+struct Pe2Export {
+    json::Value doc;
+    std::vector<std::shared_ptr<const particle::EmitterDesc>> descs;
+    std::vector<std::string> report;
+};
+
+Pe2Export ExportPe2(const mdx::Model& model, const fs::path& folder) {
+    Exported e(model);
+    e.provider.files["Textures\\Quad.blp"] = uf::SolidPng();
+    const UnityExportResult result = Export(e, folder);
+    INFO(result.error);
+    REQUIRE(result.ok);
+    Pe2Export out;
+    out.doc = ReadJson(folder / "quad.wc3fx");
+    for (const ParticleEmitterConfig& cfg : e.adapter.GetParticleConfigs())
+        out.descs.push_back(particle::DescFromWc3Config(cfg));
+    out.report = result.report;
+    return out;
+}
+
+/// 1000 ages across [0, 1), the mid key and its neighbours.
+std::vector<f32> Ages(f32 midTime) {
+    std::vector<f32> u;
+    for (int k = 0; k < 1000; ++k)
+        u.push_back(static_cast<f32>(k) / 1000.0f);
+    for (const f32 t : {std::nextafter(midTime, 0.0f), midTime, std::nextafter(midTime, 1.0f)})
+        if (t >= 0.0f && t < 1.0f)
+            u.push_back(t);
+    return u;
+}
+
+/// The parameter curve @p prop of clip @p clip of a `.wc3fx` emitter, if written.
+std::optional<UnityCurve> ParamCurve(const json::Value& clip, const char* prop) {
+    const json::Value* keys = clip.find(prop);
+    if (keys == nullptr)
+        return std::nullopt;
+    return CurveFromJson(*keys);
+}
+
+} // namespace
+
+TEST_CASE("pe2 blend maps through DescFromWc3Config", "[unity]") {
+    TempDir temp;
+    const mdx::Model model = uf::Pe2BlendEffect();
+    const Pe2Export x = ExportPe2(model, temp.path);
+    CHECK(x.doc.u32Of("schemaVersion") == 2);
+    const json::Value& emitters = x.doc.arrayOf("emitters");
+    REQUIRE(emitters.size() == 5);
+    const char* const names[5] = {"Blend", "Additive", "Modulate", "Mod2X", "AlphaKey"};
+    const auto nameOf = [](particle::FilterMode mode) -> std::string {
+        switch (mode) {
+        case particle::FilterMode::Blend:
+            return "Blend";
+        case particle::FilterMode::Additive:
+            return "Additive";
+        case particle::FilterMode::Modulate:
+            return "Modulate";
+        case particle::FilterMode::Modulate2X:
+            return "Mod2X";
+        case particle::FilterMode::AlphaKey:
+            return "AlphaKey";
+        default:
+            return "?";
+        }
+    };
+    for (usize i = 0; i < 5; ++i) {
+        const json::Value& e = emitters.at(i);
+        const particle::EmitterDesc& desc = *x.descs[i];
+        INFO(e.stringOf("name"));
+        CHECK(e.stringOf("blend") == names[i]);
+        CHECK(e.stringOf("blend") == nameOf(desc.material.filterMode));
+        CHECK(e.stringOf("node") == model.particleEmitters2[i].node.name);
+        CHECK(e.boolOf("headOn") == desc.hasHead);
+        CHECK(e.boolOf("tailOn") == desc.hasTail);
+        CHECK(e.boolOf("sort") == desc.sortZ);
+        CHECK(e.boolOf("modelSpace") == desc.modelSpace);
+        CHECK(e.boolOf("xyQuad") == desc.xyQuads);
+        CHECK(e.boolOf("lineEmitter") == (desc.longitude == 0.0f));
+        CHECK(e.f32Of("longitude") == desc.longitude);
+        CHECK(e.u32Of("rows") == desc.sheet.rows);
+        CHECK(e.u32Of("cols") == desc.sheet.cols);
+        CHECK(e.numberOf("texture") == desc.material.textureId);
+        CHECK(e.f32Of("lifeSpan") == desc.lifeSpan);
+        CHECK(e.f32Of("tailLength") == desc.tailLength);
+        CHECK(e.u32Of("tier") == 128);
+        CHECK(e.stringOf("template") ==
+              std::string("PE2_") + names[i] + (desc.modelSpace ? "_Local_" : "_World_") + "128");
+    }
+    CHECK(emitters.at(1).boolOf("tailOn"));
+    CHECK_FALSE(emitters.at(1).boolOf("headOn"));
+    CHECK(emitters.at(3).boolOf("lineEmitter"));
+    CHECK(emitters.at(4).stringOf("template") == "PE2_AlphaKey_Local_128");
+}
+
+TEST_CASE("pe2 lifetime curves match ParticleCurve", "[unity]") {
+    TempDir temp;
+    const Pe2Export x = ExportPe2(uf::Pe2BlendEffect(), temp.path);
+    const f32 unitScale = UnityExportOptions{}.unitScale;
+    const json::Value& emitters = x.doc.arrayOf("emitters");
+    for (usize i = 0; i < emitters.size(); ++i) {
+        const UnityEmitter e = EmitterFromJson(emitters.at(i));
+        const particle::LifetimeCurves& curves = x.descs[i]->curves;
+        INFO(e.name << " midTime " << e.midTime);
+        usize colourMisses = 0, sizeMisses = 0;
+        for (const f32 u : Ages(e.midTime)) {
+            const Vector3f rgb = curves.color.Evaluate(u);
+            const particle::ImVector want =
+                particle::ImVector::FromUnitFloat(rgb.x, rgb.y, rgb.z, curves.alpha.Evaluate(u));
+            const Vector4f c = uf::Pe2Lifetime(e, u);
+            const particle::ImVector got = particle::ImVector::FromUnitFloat(c.x, c.y, c.z, c.w);
+            const auto off = [](u8 a, u8 b) { return std::abs(static_cast<int>(a) - static_cast<int>(b)) > 1; };
+            if (off(got.r, want.r) || off(got.g, want.g) || off(got.b, want.b) || off(got.a, want.a))
+                ++colourMisses;
+            const f32 size = curves.size.Evaluate(u).x * 2.0f * unitScale;
+            if (std::abs(uf::Pe2Size(e, u) - size) > 1e-5f)
+                ++sizeMisses;
+        }
+        CHECK(colourMisses == 0);
+        CHECK(sizeMisses == 0);
+    }
+}
+
+TEST_CASE("pe2 cells match CellAnimTrack", "[unity]") {
+    TempDir temp;
+    const Pe2Export x = ExportPe2(uf::Pe2BlendEffect(), temp.path);
+    const json::Value& emitters = x.doc.arrayOf("emitters");
+    // Repeat 1 and 3, ascending and descending (end < start).
+    const UnityEmitter key = EmitterFromJson(emitters.at(4));
+    CHECK(key.headLife.x == 3.0f);
+    CHECK(key.headLife.y == 0.0f);
+    CHECK(key.headLife.z == 3.0f);
+    CHECK(key.headDecay.z == 3.0f);
+    for (usize i = 0; i < emitters.size(); ++i) {
+        const UnityEmitter e = EmitterFromJson(emitters.at(i));
+        const particle::LifetimeCurves& curves = x.descs[i]->curves;
+        INFO(e.name);
+        usize misses = 0;
+        for (const f32 u : Ages(e.midTime)) {
+            if (uf::Pe2Cell(e.headLife, e.headDecay, e.midTime, u) != curves.headCells.Evaluate(u))
+                ++misses;
+            if (uf::Pe2Cell(e.tailLife, e.tailDecay, e.midTime, u) != curves.tailCells.Evaluate(u))
+                ++misses;
+        }
+        CHECK(misses == 0);
+    }
+}
+
+TEST_CASE("pe2 param curves match Evaluate", "[unity]") {
+    TempDir temp;
+    const mdx::Model model = uf::Pe2AnimatedEffect();
+    const Pe2Export x = ExportPe2(model, temp.path);
+    const f32 unitScale = UnityExportOptions{}.unitScale;
+    const json::Value& emitters = x.doc.arrayOf("emitters");
+    REQUIRE(emitters.size() == 2);
+    io::MdxModelAdapter adapter{uf::Pe2AnimatedEffect()};
+    using State = renderer::model::FrameState::ParticleFrameState;
+    struct Param {
+        const char* prop;
+        f32 (*read)(const State&, f32 unitScale);
+    };
+    const Param params[] = {
+        {"rate", [](const State& s, f32) { return s.emissionRate; }},
+        {"speed", [](const State& s, f32 k) { return s.speed * k; }},
+        {"variation", [](const State& s, f32) { return s.variation; }},
+        {"latitude", [](const State& s, f32) { return s.coneAngle; }},
+        {"gravity", [](const State& s, f32 k) { return s.gravity * k; }},
+        {"width", [](const State& s, f32 k) { return s.width * k; }},
+        {"length", [](const State& s, f32 k) { return s.length * k; }},
+        {"visible", [](const State& s, f32) { return s.visibility > 0.0f ? 1.0f : 0.0f; }},
+    };
+    for (usize q = 0; q < model.sequences.size(); ++q) {
+        const SeqWindow w{static_cast<i32>(model.sequences[q].intervalStart),
+                          static_cast<i32>(model.sequences[q].intervalEnd)};
+        std::vector<i32> times;
+        std::vector<std::vector<State>> states;
+        for (i32 ms = w.startMs; ms <= w.endMs; ++ms) {
+            ClipRef ref{static_cast<i32>(q), ms};
+            times.push_back(ms);
+            states.push_back(adapter.Evaluate(PoseRequest::OneClip(ref)).particleStates);
+        }
+        for (usize i = 0; i < emitters.size(); ++i) {
+            const json::Value& clip = emitters.at(i).arrayOf("sequences").at(q);
+            const bool rateOnGlobal = model.particleEmitters2[i].emissionRateTracks.globalSequenceId == 0;
+            for (const Param& p : params) {
+                INFO(model.sequences[q].name << " " << emitters.at(i).stringOf("name") << " " << p.prop);
+                const std::optional<UnityCurve> curve = ParamCurve(clip, p.prop);
+                REQUIRE(curve.has_value());
+                if (rateOnGlobal && std::string(p.prop) == "rate") {
+                    // The global sequence plays it; the sequence holds one key.
+                    CHECK(curve->size() == 1);
+                    continue;
+                }
+                const bool exact = std::string(p.prop) == "visible";
+                const auto tolerance = [exact](f32 v) { return exact ? 0.0f : RelativeTolerance(v); };
+                CheckCurve(*curve, w, times,
+                           [&](i32 ms) { return p.read(states[static_cast<usize>(ms - w.startMs)][i], unitScale); },
+                           tolerance);
+            }
+        }
+    }
+
+    // Drift's rate on global sequence 0, against the adapter driven by the global clock.
+    const json::Value& globals = emitters.at(1).arrayOf("globalSequences");
+    REQUIRE(globals.size() == 1);
+    const std::optional<UnityCurve> rate = ParamCurve(globals.at(0), "rate");
+    REQUIRE(rate.has_value());
+    CHECK_FALSE(ParamCurve(globals.at(0), "speed").has_value());
+    CHECK_FALSE(ParamCurve(emitters.at(0).arrayOf("globalSequences").at(0), "rate").has_value());
+    const SeqWindow gw{0, 700};
+    std::vector<i32> gtimes;
+    for (i32 ms = 0; ms <= 700; ++ms)
+        gtimes.push_back(ms);
+    CheckCurve(*rate, gw, gtimes,
+               [&](i32 ms) {
+                   ClipRef ref{0, 0};
+                   PoseRequest request = PoseRequest::OneClip(ref);
+                   request.globalTimeMs = ms;
+                   request.holdGlobalEnd = true;
+                   return adapter.Evaluate(request).particleStates[1].emissionRate;
+               },
+               RelativeTolerance);
+}
+
+TEST_CASE("visibility includes the bone-ancestor gate", "[unity]") {
+    TempDir temp;
+    const mdx::Model model = uf::Pe2AnimatedEffect();
+    const Pe2Export x = ExportPe2(model, temp.path);
+    // Drift has no visibility track: only geoset 0's alpha, through bone Gate, hides it.
+    REQUIRE_FALSE(model.particleEmitters2[1].visibilityTracks.isUsed);
+    const json::Value& stand = x.doc.arrayOf("emitters").at(1).arrayOf("sequences").at(1);
+    const std::optional<UnityCurve> visible = ParamCurve(stand, "visible");
+    REQUIRE(visible.has_value());
+    const SeqWindow w{333, 1333};
+    const std::vector<std::pair<i32, f32>> expected{{333, 1}, {699, 1}, {700, 0}, {899, 0}, {900, 1}, {1333, 1}};
+    for (const auto& [ms, want] : expected)
+        CHECK(uf::EvalUnityCurve(*visible, ClipTime(w, ms)) == want);
+}
+
+TEST_CASE("pe2 local transform is Pre2Frame", "[unity]") {
+    TempDir temp;
+    const mdx::Model model = uf::Pe2AnimatedEffect();
+    const Pe2Export x = ExportPe2(model, temp.path);
+    const UnitySpace space{UnityExportOptions{}.unitScale};
+    io::MdxModelAdapter adapter{uf::Pe2AnimatedEffect()};
+    const json::Value& emitters = x.doc.arrayOf("emitters");
+    const auto fromUnity = [&](const Vector3f& u) {
+        return Vector3f{u.z / space.unitScale, -u.x / space.unitScale, u.y / space.unitScale};
+    };
+    usize misses = 0;
+    for (usize i = 0; i < emitters.size(); ++i) {
+        const UnityTrs local = EmitterFromJson(emitters.at(i)).local;
+        const i32 nodeIdx =
+            adapter.Hierarchy().ObjectIdToNodeIndex(static_cast<i32>(model.particleEmitters2[i].node.objectId));
+        REQUIRE(nodeIdx >= 0);
+        const Vector3f pivot = adapter.Hierarchy().Nodes()[static_cast<usize>(nodeIdx)].pivot;
+        for (usize q = 0; q < model.sequences.size(); ++q)
+            for (const i32 ms : {0, 200, 400, 700, 1000, 1333, 1700, 2000}) {
+                if (ms < static_cast<i32>(model.sequences[q].intervalStart) ||
+                    ms > static_cast<i32>(model.sequences[q].intervalEnd))
+                    continue;
+                ClipRef ref{static_cast<i32>(q), ms};
+                const renderer::model::FrameState fs = adapter.Evaluate(PoseRequest::OneClip(ref));
+                // The Unity node stands where the renderer puts the node: its pivot, then its world.
+                const Matrix44f node =
+                    Matrix44f::translation(pivot) * fs.boneWorldMatrices[static_cast<usize>(nodeIdx)];
+                for (const Vector3f p :
+                     {Vector3f{0, 0, 0}, Vector3f{50, 0, 0}, Vector3f{0, 50, 0}, Vector3f{0, 0, 50}}) {
+                    const Vector3f want = ToUnityPosition(space, transform_point(p, fs.particleStates[i].transform));
+                    const Vector3f e = ToUnityPosition(space, p);
+                    const Vector3f inNode =
+                        local.t + Rotate(local.r, Vector3f{local.s.x * e.x, local.s.y * e.y, local.s.z * e.z});
+                    const Vector3f got = ToUnityPosition(space, transform_point(fromUnity(inNode), node));
+                    if (std::abs(got.x - want.x) > 1e-5f || std::abs(got.y - want.y) > 1e-5f ||
+                        std::abs(got.z - want.z) > 1e-5f)
+                        ++misses;
+                }
+            }
+    }
+    CHECK(misses == 0);
+}
+
+TEST_CASE("pe2 squirt rate holds each key", "[unity]") {
+    TempDir temp;
+    const mdx::Model model = uf::Pe2SquirtEffect();
+    const Pe2Export x = ExportPe2(model, temp.path);
+    const json::Value& e = x.doc.arrayOf("emitters").at(0);
+    CHECK(e.boolOf("squirt"));
+    const std::optional<UnityCurve> rate = ParamCurve(e.arrayOf("sequences").at(1), "rate");
+    REQUIRE(rate.has_value());
+    const SeqWindow w{333, 1333};
+    // Linear keys 12 at 500 and 0 at 700: the renderer reads 12 until 700.
+    CHECK(uf::EvalUnityCurve(*rate, ClipTime(w, 600)) == 12.0f);
+    CHECK(uf::EvalUnityCurve(*rate, ClipTime(w, 700)) == 0.0f);
+    CHECK(uf::EvalUnityCurve(*rate, ClipTime(w, 1200)) == 8.0f);
+    io::MdxModelAdapter adapter{uf::Pe2SquirtEffect()};
+    std::vector<i32> times;
+    for (i32 ms = w.startMs; ms <= w.endMs; ++ms)
+        times.push_back(ms);
+    CheckCurve(*rate, w, times,
+               [&](i32 ms) {
+                   ClipRef ref{1, ms};
+                   return adapter.Evaluate(PoseRequest::OneClip(ref)).particleStates[0].emissionRate;
+               },
+               [](f32) { return 0.0f; });
+}
+
+TEST_CASE("unsorted blend emitters are reported as sorted in Unity", "[unity]") {
+    TempDir temp;
+    const Pe2Export x = ExportPe2(uf::Pe2BlendEffect(), temp.path);
+    std::vector<std::string> lines;
+    for (const std::string& line : x.report)
+        if (line.rfind("emitter ", 0) == 0)
+            lines.push_back(line);
+    // Blend is the one unsorted Blend emitter; Mod2X is sorted, the rest are not Blend.
+    CHECK(lines == std::vector<std::string>{"emitter Blend: sorted by distance in Unity, unsorted in Warcraft III"});
+    TempDir other;
+    const Pe2Export animated = ExportPe2(uf::Pe2AnimatedEffect(), other.path);
+    for (const std::string& line : animated.report)
+        CHECK(line.rfind("emitter ", 0) != 0);
+}
+
+TEST_CASE("provisional tier holds the live particles", "[unity]") {
+    UnityEmitter e;
+    e.lifeSpan = 1.0f;
+    e.sequences.push_back({});
+    e.sequences[0].rate = {UnityKey{0, 100, 0, 0}};
+    CHECK(ProvisionalTier(e) == 128);
+    e.lifeSpan = 2.0f;
+    CHECK(ProvisionalTier(e) == 512);
+    e.sequences[0].rate.push_back(UnityKey{1, 800, 0, 0});
+    CHECK(ProvisionalTier(e) == 2048);
+    e.sequences[0].rate.push_back(UnityKey{2, 1000, 0, 0});
+    CHECK(ProvisionalTier(e) == 8192);
+    e.sequences[0].rate.pop_back();
+    e.globalSequences.push_back({});
+    e.globalSequences[0].rate = {UnityKey{0, 20000, 0, 0}};
+    CHECK(ProvisionalTier(e) == 8192);
+    // A squirt emitter's burst is (int)rate particles.
+    UnityEmitter burst;
+    burst.squirt = true;
+    burst.lifeSpan = 5.0f;
+    burst.sequences.push_back({});
+    burst.sequences[0].rate = {UnityKey{0, 120.9f, 0, 0}};
+    CHECK(ProvisionalTier(burst) == 512);
+    burst.modelSpace = true;
+    burst.blend = "Additive";
+    burst.tier = ProvisionalTier(burst);
+    CHECK(EmitterTemplate(burst) == "PE2_Additive_Local_512");
 }

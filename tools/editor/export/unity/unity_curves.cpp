@@ -140,11 +140,11 @@ f32 ClipSeconds(SeqWindow w, i32 ms) {
 
 } // namespace
 
-UnityCurve BakeScalar(const mdx::Track<f32>& track, SeqWindow window, f32 defaultValue, f32 scale) {
+UnityCurve BakeScalar(const mdx::Track<f32>& track, SeqWindow window, f32 defaultValue, f32 scale, bool stepped) {
     const auto raw = BakeRaw<f32>(
         track.timestamps, track.isUsed && track.keyCount > 0, window,
-        track.interpolationType == InterpolationType::None, 0.0f,
-        [&](i32 ms) { return io::EvaluateTrackF32(track, ms, window.startMs, window.endMs, defaultValue); },
+        stepped || track.interpolationType == InterpolationType::None, 0.0f,
+        [&](i32 ms) { return io::EvaluateTrackF32(track, ms, window.startMs, window.endMs, defaultValue, stepped); },
         [&](i32 lo, i32 hi, f32 s) { return SpanDerivative(track, lo, hi, s, 0.0f); });
     UnityCurve curve;
     curve.reserve(raw.size());

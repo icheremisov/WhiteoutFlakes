@@ -1,5 +1,6 @@
 #include "unity_export.h"
 #include "unity_clips.h"
+#include "unity_emitters.h"
 #include "unity_materials.h"
 #include "unity_nodes.h"
 #include "unity_report.h"
@@ -91,10 +92,8 @@ bool WriteText(const std::filesystem::path& path, const std::string& text) {
     return WriteFileCreatingDirs(path, {reinterpret_cast<const u8*>(text.data()), text.size()});
 }
 
-/// Emitters and events are not exported in stage 1; each node says so.
+/// Ribbons, PE1 emitters and events are not exported yet; each node says so.
 void ReportUnexportedNodes(const mdx::Model& model, UnityReport& report) {
-    for (const auto& emitter : model.particleEmitters2)
-        report.Add("node", "PE2 " + emitter.node.name, "not exported in stage 1");
     for (const auto& emitter : model.ribbonEmitters)
         report.Add("node", "ribbon " + emitter.node.name, "not exported in stage 1");
     for (const auto& emitter : model.particleEmitters)
@@ -365,7 +364,7 @@ UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityEx
     }
 
     json::Value doc = json::Value::object();
-    doc.set("schemaVersion", json::Value::number(1));
+    doc.set("schemaVersion", json::Value::number(2));
     doc.set("generator", json::Value::string("WhiteoutFlakes"));
     doc.set("unitScale", json::Value::number(options.unitScale));
     // The FBX writer states V upward (`1 - v`, WhiteoutLib fbx_export.cpp:613).
@@ -384,6 +383,7 @@ UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityEx
     doc.set("globalSequences", clipsJson(BakeGlobalSequences(source, nodeTable, space, options, report)));
     doc.set("layers",
             LayersJson(source, const_cast<io::MdxModelAdapter*>(adapter)->GetMaterials(), options, report));
+    doc.set("emitters", EmittersJson(BuildEmitters(*adapter, nodeTable, space, report, options)));
     doc.set("cameras", CamerasJson(source, const_cast<io::MdxModelAdapter*>(adapter)->GetCameraPresets(), space, report));
     json::Value lines = json::Value::array();
     std::string reportText;
