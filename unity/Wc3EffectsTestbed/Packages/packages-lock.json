@@ -6,7 +6,9 @@
       "source": "local",
       "dependencies": {
         "com.unity.render-pipelines.universal": "17.6.0",
-        "com.unity.visualeffectgraph": "17.6.0"
+        "com.unity.visualeffectgraph": "17.6.0",
+        "com.unity.modules.animation": "1.0.0",
+        "com.unity.modules.imageconversion": "1.0.0"
       }
     },
     "com.unity.burst": {
@@ -125,6 +127,18 @@
         "com.unity.shadergraph": "17.6.0",
         "com.unity.render-pipelines.core": "17.6.0"
       }
+    },
+    "com.unity.modules.animation": {
+      "version": "1.0.0",
+      "depth": 1,
+      "source": "builtin",
+      "dependencies": {}
+    },
+    "com.unity.modules.imageconversion": {
+      "version": "1.0.0",
+      "depth": 1,
+      "source": "builtin",
+      "dependencies": {}
     },
     "com.unity.modules.imgui": {
       "version": "1.0.0",

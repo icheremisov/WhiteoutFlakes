@@ -6,6 +6,8 @@
   "description": "Importer and runtime for Warcraft III effects exported by WhiteoutFlakes.",
   "dependencies": {
     "com.unity.render-pipelines.universal": "17.6.0",
-    "com.unity.visualeffectgraph": "17.6.0"
+    "com.unity.visualeffectgraph": "17.6.0",
+    "com.unity.modules.animation": "1.0.0",
+    "com.unity.modules.imageconversion": "1.0.0"
   }
 }
