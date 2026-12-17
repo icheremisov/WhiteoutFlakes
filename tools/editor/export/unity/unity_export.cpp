@@ -1,5 +1,6 @@
 #include "unity_export.h"
 #include "unity_clips.h"
+#include "unity_materials.h"
 #include "unity_nodes.h"
 #include "unity_report.h"
 #include "unity_space.h"
@@ -10,6 +11,7 @@
 #include "io/mdx_model_adapter.h"
 #include "io/wem/wem_import.h"
 #include "whiteout/flakes/util/path_utf8.h"
+#include "whiteout/flakes/util/team_glow_data.h"
 
 #include <whiteout/models/fbx/fbx.h>
 #include <whiteout/models/gltf/json.h>
@@ -40,8 +42,8 @@ std::vector<std::string> PreviousTextures(const std::filesystem::path& wc3fx) {
         return files;
     const json::Value& textures = parsed.value->arrayOf("textures");
     for (usize i = 0; i < textures.size(); ++i)
-        if (textures.at(i).boolOf("written"))
-            files.push_back(textures.at(i).stringOf("file"));
+        if (const std::string png = textures.at(i).stringOf("png"); !png.empty())
+            files.push_back(png);
     return files;
 }
 
@@ -121,6 +123,28 @@ json::Value NodesJson(const UnityNodeTable& table) {
     return nodes;
 }
 
+/// Replaceable 1 or 2 in @p team's colour: the viewer's 4x4 swatch, or its decoded glow.
+::whiteout::textures::Texture TeamTexture(u32 replaceableId, const std::array<u8, 3>& team) {
+    using ::whiteout::textures::PixelFormat;
+    using ::whiteout::textures::Texture;
+    if (replaceableId == 2) {
+        i32 w = 0, h = 0;
+        const std::vector<u8> pixels = io::DecodeTeamGlow(team[0], team[1], team[2], w, h);
+        Texture out = Texture::create2D(PixelFormat::RGBA8, static_cast<u32>(w), static_cast<u32>(h), 1);
+        std::copy(pixels.begin(), pixels.end(), out.mipData(0).begin());
+        return out;
+    }
+    Texture out = Texture::create2D(PixelFormat::RGBA8, 4, 4, 1);
+    const std::span<u8> pixels = out.mipData(0);
+    for (usize p = 0; p + 3 < pixels.size(); p += 4) {
+        pixels[p] = team[0];
+        pixels[p + 1] = team[1];
+        pixels[p + 2] = team[2];
+        pixels[p + 3] = 255;
+    }
+    return out;
+}
+
 json::Value GeosetsJson(const UnityNodeTable& table) {
     json::Value geosets = json::Value::array();
     for (usize g = 0; g < table.geosetMeshNames.size(); ++g) {
@@ -150,7 +174,10 @@ UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityEx
     ConversionReport conversion;
     InterchangeStaging staging;
     staging.units = wem::LengthUnit::Centimetre;
-    staging.teamColor = options.teamColor;
+    const std::array<u8, 3> player = PlayerColor(options.teamColor);
+    staging.teamColor = player[0] | (player[1] << 8) | (player[2] << 16);
+    if (options.teamColor >= 12)
+        report.Add("option", "teamColor", "player " + std::to_string(options.teamColor) + " is not one of 0-11; red is used");
     staging.clips = options.clips;
     ExportSubject probe = subject;
     probe.outPath = subject.outPath / io::FsPathFromUtf8(subject.modelName + ".fbx");
@@ -194,30 +221,49 @@ UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityEx
         std::error_code ec;
         std::filesystem::remove(subject.outPath / io::FsPathFromUtf8(stale), ec);
     }
+    const mdx::Model& source = adapter->SourceModel();
+    const std::array<u8, 3> team = PlayerColor(options.teamColor);
     json::Value textures = json::Value::array();
-    // Every texture of the document, not only the ones the FBX's materials
-    // name: the layers of the `.wc3fx` read them all.
+    // Every texture of the model, not only the ones the FBX's materials name:
+    // the layers of the `.wc3fx` read them all, by the model's own index.
     wem::InterchangeImageNames names(*staged.document);
-    for (u32 t = 0; t < staged.document->textures.size(); ++t)
-        names.nameFor(t);
-    for (const wem::InterchangeImage& image : names.images()) {
-        const std::string source = image.texture < staged.document->textures.size()
-                                       ? wem::Describe(staged.document->textures[image.texture])
-                                       : image.name;
-        const std::string relative = std::string(kTextureFolder) + "/" + image.name;
-        bool written = false;
-        const EncodedTexture png = EncodeInterchangeImage(staged, subject.provider, image);
-        if (!png) {
-            report.Add("texture", source, "not found or not readable (" + png.problem + "); the importer substitutes a fallback");
-        } else if (!WriteFileCreatingDirs(subject.outPath / io::FsPathFromUtf8(relative), png.bytes)) {
-            report.Add("texture", source, "could not write " + relative);
-        } else {
-            written = true;
-        }
+    for (u32 t = 0; t < source.textures.size(); ++t) {
+        const mdx::Texture& texture = source.textures[t];
+        const bool staged_ = t < staged.document->textures.size();
+        const std::string name = staged_ ? names.nameFor(t) : "texture" + std::to_string(t) + ".png";
+        const std::string from = staged_ ? wem::Describe(staged.document->textures[t]) : name;
         json::Value entry = json::Value::object();
-        entry.set("file", json::Value::string(relative));
-        entry.set("source", json::Value::string(source));
-        entry.set("written", json::Value::boolean(written));
+        EncodedTexture png;
+        if (texture.replaceableId == 0) {
+            for (const wem::InterchangeImage& image : names.images())
+                if (image.texture == t) {
+                    png = EncodeInterchangeImage(staged, subject.provider, image);
+                    break;
+                }
+        } else if (texture.replaceableId == 1 || texture.replaceableId == 2) {
+            png = EncodePng(TeamTexture(texture.replaceableId, team), NormalPacking::None);
+        } else {
+            report.Add("texture", from,
+                       "replaceable " + std::to_string(texture.replaceableId) +
+                           ": not resolved; the importer substitutes a fallback");
+        }
+        if (texture.replaceableId > 2) {
+            // No file: the importer's fallback stands in.
+        } else if (!png) {
+            report.Add("texture", from, "not found or not readable (" + png.problem + "); the importer substitutes a fallback");
+        } else {
+            const std::string relative = std::string(kTextureFolder) + "/" + name;
+            if (WriteFileCreatingDirs(subject.outPath / io::FsPathFromUtf8(relative), png.bytes))
+                entry.set("png", json::Value::string(relative));
+            else
+                report.Add("texture", from, "could not write " + relative);
+        }
+        // The sampler's wrap bits, as SamplerAssetManager::WrapVariant reads them.
+        const u32 wrap = static_cast<u32>(texture.flags);
+        entry.set("wrapU", json::Value::boolean((wrap & 1u) != 0));
+        entry.set("wrapV", json::Value::boolean((wrap & 2u) != 0));
+        entry.set("replaceable", json::Value::number(texture.replaceableId));
+        entry.set("source", json::Value::string(from));
         textures.push(std::move(entry));
     }
 
@@ -243,11 +289,11 @@ UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityEx
             out.push(ClipToJson(clip));
         return out;
     };
-    const mdx::Model& source = adapter->SourceModel();
     doc.set("sequences", clipsJson(BakeSequences(source, nodeTable, space, options, report)));
     doc.set("globalSequences", clipsJson(BakeGlobalSequences(source, nodeTable, space, options, report)));
-    for (const char* key : {"layers", "cameras"})
-        doc.set(key, json::Value::array());
+    doc.set("layers",
+            LayersJson(source, const_cast<io::MdxModelAdapter*>(adapter)->GetMaterials(), options, report));
+    doc.set("cameras", json::Value::array());
     json::Value lines = json::Value::array();
     std::string reportText;
     for (const std::string& line : report.Lines()) {

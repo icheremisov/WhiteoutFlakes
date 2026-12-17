@@ -344,4 +344,72 @@ inline mdx::Model AnimatedEffect() {
     return model;
 }
 
+/// QuadEffect(7) with layer i of filter mode i, the shading flags TwoSided,
+/// NoDepthTest, NoDepthSet, Unshaded and Unfogged on layers 0-4, and:
+///   - texture 0 wrapping in U only;
+///   - a geoset animation with Linear alpha and colour (BGR) tracks;
+///   - layer 2 a Hermite alpha track, layer 6 a texture flipbook over textures 0-3;
+///   - layer 5 texture animation 0: translation and scaling on the sequences,
+///     rotation on global sequence 0 (1000 ms);
+///   - a second geoset on material 1 (priority plane 1): an Additive team-colour
+///     layer and an AddAlpha team-glow one (textures 7 and 8).
+inline mdx::Model LayeredEffect() {
+    using I = mdx::InterpolationType;
+    using Shading = mdx::Layer::ShadingFlag;
+    mdx::Model model = QuadEffect(7);
+    model.globalSequences = {1000};
+    model.textures[0].flags = mdx::Texture::Flag::WrapWidth;
+
+    const Shading flags[7] = {Shading::TwoSided, Shading::NoDepthTest, Shading::NoDepthSet, Shading::Unshaded,
+                              Shading::Unfogged, Shading::None,        Shading::None};
+    for (u32 i = 0; i < 7; ++i) {
+        mdx::Layer& layer = model.materials[0].layers[i];
+        layer.filterMode = static_cast<mdx::Layer::FilterMode>(i);
+        layer.shadingFlags = flags[i];
+        layer.textureAnimationId = i == 5 ? 0 : 0xFFFFFFFFu;
+    }
+    model.materials[0].layers[2].alphaTracks =
+        FixtureTrack<f32>(I::Hermite, {0, 500, 1000, 1700}, {1.0f, 0.3f, 0.8f, 0.1f}, {0.0f, -0.5f, 0.4f, 0.0f},
+                          {-0.6f, 0.2f, -0.3f, 0.0f});
+    model.materials[0].layers[6].textureIdTracks =
+        FixtureTrack<u32>(I::None, {0, 200, 600, 1400}, {0u, 1u, 2u, 3u});
+
+    mdx::TextureAnimation uv;
+    uv.translationTracks =
+        FixtureTrack<Vector3f>(I::Linear, {0, 1000, 2000}, {{0, 0, 0}, {1, 0.5f, 0}, {0, 0, 0}});
+    uv.scalingTracks = FixtureTrack<Vector3f>(I::Linear, {333, 1333}, {{1, 1, 1}, {2, 0.5f, 1}});
+    uv.rotationTracks = FixtureTrack<Quaternion>(I::Linear, {0, 500, 1000},
+                                                 {Quaternion{0, 0, 0, 1}, AxisAngle({0, 0, 1}, 90),
+                                                  Quaternion{0, 0, 0, 1}});
+    uv.rotationTracks.globalSequenceId = 0;
+    model.textureAnimations.push_back(uv);
+
+    mdx::GeosetAnimation ga;
+    ga.geosetId = 0;
+    ga.alphaTracks = FixtureTrack<f32>(I::Linear, {0, 333, 800, 1333, 2000}, {0.0f, 1.0f, 0.4f, 1.0f, 0.0f});
+    ga.colorTracks = FixtureTrack<Vector3f>(I::Linear, {100, 700, 1500},
+                                            {{1, 0, 0}, {0, 1, 0.5f}, {0.2f, 0.2f, 1}});
+    model.geosetAnimations.push_back(ga);
+
+    for (const u32 replaceable : {1u, 2u}) {
+        mdx::Texture texture;
+        texture.replaceableId = replaceable;
+        model.textures.push_back(texture);
+    }
+    mdx::Material team;
+    team.priorityPlane = 1;
+    for (const u32 t : {7u, 8u}) {
+        mdx::Layer layer;
+        layer.filterMode = t == 7 ? mdx::Layer::FilterMode::Additive : mdx::Layer::FilterMode::AddAlpha;
+        layer.textureId = t;
+        layer.textureAnimationId = 0xFFFFFFFFu;
+        team.layers.push_back(layer);
+    }
+    model.materials.push_back(team);
+    mdx::Geoset second = model.geosets[0];
+    second.materialId = 1;
+    model.geosets.push_back(std::move(second));
+    return model;
+}
+
 } // namespace unity_fixtures

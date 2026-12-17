@@ -42,7 +42,7 @@ struct MatParams {
     GxShaderID shaderId = GxShaderID::SD;
     GxMatAlpha alpha = GxMatAlpha::Opaque;
     // Alpha-test clip reference. <0 (default) ⇒ derive from `alpha` via
-    // AlphaRefFor. Set explicitly to retain the alpha-key cutoff when an
+    // ResolveAlphaRef. Set explicitly to retain the alpha-key cutoff when an
     // alpha-key layer is promoted to Blend for fading opacity.
     f32 alphaRef = -1.0f;
     u32 disables = 0;
@@ -85,5 +85,8 @@ u32 FilterToDisables(i32 filterMode);
 MatParams FromMdxLayer(i32 filterMode, i32 matFlags, GxShaderID shaderId);
 
 MatParams FromParticleDesc(const particle::ParticleMaterialDesc& desc, GxShaderID shaderId);
+
+/// The alpha-test cutoff a draw uses: `alphaRef` when set, else the mode's.
+f32 ResolveAlphaRef(const MatParams& mat);
 
 } // namespace whiteout::flakes::renderer::bls

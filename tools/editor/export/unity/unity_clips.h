@@ -67,6 +67,10 @@ std::vector<UnityClip> BakeGlobalSequences(const mdx::Model& model, const UnityN
 std::array<UnityCurve, 4> BakeRotation(const mdx::Track<Quaternion>& track, SeqWindow window,
                                        const UnityExportOptions& options, f64 lever = 0);
 
+/// As BakeRotation, but the track's own quaternion, in no space of Unity's: a UV rotation.
+std::array<UnityCurve, 4> BakeQuaternion(const mdx::Track<Quaternion>& track, SeqWindow window,
+                                         const UnityExportOptions& options);
+
 /// `sequences[k]` / `globalSequences[k]` of the `.wc3fx`.
 ::whiteout::models::gltf::json::Value ClipToJson(const UnityClip& clip);
 

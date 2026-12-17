@@ -7,31 +7,6 @@
 
 namespace whiteout::flakes::renderer::bls {
 
-namespace {
-
-inline f32 AlphaRefFor(GxMatAlpha a) {
-    switch (a) {
-    case GxMatAlpha::AlphaKey:
-        return kAlphaKeyRef;
-    case GxMatAlpha::Blend:
-    case GxMatAlpha::Add:
-    case GxMatAlpha::Modulate:
-    case GxMatAlpha::Modulate2X:
-        return 4.0f / 255.0f;
-    case GxMatAlpha::Opaque:
-    default:
-        return 0.0f;
-    }
-}
-
-// Explicit per-material override (set when promoting an alpha-key layer to a
-// blend) wins; otherwise derive from the blend mode.
-inline f32 ResolveAlphaRef(const MatParams& mat) {
-    return mat.alphaRef >= 0.0f ? mat.alphaRef : AlphaRefFor(mat.alpha);
-}
-
-} // namespace
-
 void BuildSdVsCbA(SdVsCbA& out, const FrameInputs& in, const MatParams& mat) {
 
     const Matrix44f wv = in.world * in.view;

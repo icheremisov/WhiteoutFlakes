@@ -108,4 +108,29 @@ MatParams FromParticleDesc(const particle::ParticleMaterialDesc& desc, GxShaderI
     return p;
 }
 
+namespace {
+
+f32 AlphaRefFor(GxMatAlpha a) {
+    switch (a) {
+    case GxMatAlpha::AlphaKey:
+        return kAlphaKeyRef;
+    case GxMatAlpha::Blend:
+    case GxMatAlpha::Add:
+    case GxMatAlpha::Modulate:
+    case GxMatAlpha::Modulate2X:
+        return 4.0f / 255.0f;
+    case GxMatAlpha::Opaque:
+    default:
+        return 0.0f;
+    }
+}
+
+} // namespace
+
+// Explicit per-material override (set when promoting an alpha-key layer to a
+// blend) wins; otherwise derive from the blend mode.
+f32 ResolveAlphaRef(const MatParams& mat) {
+    return mat.alphaRef >= 0.0f ? mat.alphaRef : AlphaRefFor(mat.alpha);
+}
+
 } // namespace whiteout::flakes::renderer::bls

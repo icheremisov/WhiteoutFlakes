@@ -1,4 +1,5 @@
 #include "unity_clips.h"
+#include "unity_materials.h"
 #include "unity_nodes.h"
 #include "unity_report.h"
 #include "unity_space.h"
@@ -724,6 +725,17 @@ void ReportShear(const ClipBaker& baker, const UnityNodeTable& table, UnityRepor
     }
 }
 
+MaterialClip MaterialFor(const ClipWindow& window, i32 globalSequence) {
+    MaterialClip clip;
+    clip.globalSequence = globalSequence;
+    clip.window = window.window;
+    clip.zero = window.zero;
+    clip.zeroTime = window.zeroAt.time;
+    clip.zeroStart = window.zeroAt.start;
+    clip.zeroEnd = window.zeroAt.end;
+    return clip;
+}
+
 json::Value CurveEntry(u32 node, const char* prop, const UnityCurve& curve) {
     json::Value entry = json::Value::object();
     entry.set("node", json::Value::number(node));
@@ -760,6 +772,7 @@ std::vector<UnityClip> BakeSequences(const mdx::Model& model, const UnityNodeTab
         window.zeroAt = {window.window.startMs, window.window.startMs, window.window.endMs};
         clip.length = window.zero ? kZeroLength : static_cast<f32>(window.window.endMs - window.window.startMs) / 1000.0f;
         clip.nodes = baker.Bake(window);
+        clip.materials = BakeMaterialCurves(model, MaterialFor(window, -1), options);
         clips.push_back(std::move(clip));
     }
     for (usize i = 0; i < table.nodes.size(); ++i)
@@ -787,25 +800,41 @@ std::vector<UnityClip> BakeGlobalSequences(const mdx::Model& model, const UnityN
         window.zeroAt = io::GlobalSequenceTime(k, model.globalSequences, 0, 0, 0, 0);
         clip.length = window.zero ? kZeroLength : static_cast<f32>(model.globalSequences[k]) / 1000.0f;
         clip.nodes = baker.Bake(window);
+        clip.materials = BakeMaterialCurves(model, MaterialFor(window, static_cast<i32>(k)), options);
         clips.push_back(std::move(clip));
     }
     ReportShear(baker, table, report);
     return clips;
 }
 
-std::array<UnityCurve, 4> BakeRotation(const mdx::Track<Quaternion>& track, SeqWindow window,
-                                       const UnityExportOptions& options, f64 lever) {
+namespace {
+
+template <typename Map>
+std::array<UnityCurve, 4> BakeQuaternionMapped(const mdx::Track<Quaternion>& track, SeqWindow window,
+                                               const UnityExportOptions& options, f64 lever, const Map& map) {
     const Quaternion identity{0, 0, 0, 1};
     if (window.endMs <= window.startMs)
         return Constant<4>(
-            Arr(ToUnityRotation(io::EvaluateTrackQuat(track, window.startMs, window.startMs, window.endMs, identity))));
+            Arr(map(io::EvaluateTrackQuat(track, window.startMs, window.startMs, window.endMs, identity))));
     Dense<4> dense(static_cast<usize>(window.endMs - window.startMs) + 1);
     for (usize k = 0; k < dense.size(); ++k)
-        dense[k] = Arr(ToUnityRotation(io::EvaluateTrackQuat(track, window.startMs + static_cast<i32>(k),
-                                                             window.startMs, window.endMs, identity)));
+        dense[k] = Arr(map(io::EvaluateTrackQuat(track, window.startMs + static_cast<i32>(k), window.startMs,
+                                                 window.endMs, identity)));
     std::set<i32> keyTimes;
     AddKeyTimes(&track, window, keyTimes);
     return ReduceRotation(dense, PlanKeys(window, options.rotationSampleHz, keyTimes), options, lever);
+}
+
+} // namespace
+
+std::array<UnityCurve, 4> BakeRotation(const mdx::Track<Quaternion>& track, SeqWindow window,
+                                       const UnityExportOptions& options, f64 lever) {
+    return BakeQuaternionMapped(track, window, options, lever, [](const Quaternion& q) { return ToUnityRotation(q); });
+}
+
+std::array<UnityCurve, 4> BakeQuaternion(const mdx::Track<Quaternion>& track, SeqWindow window,
+                                         const UnityExportOptions& options) {
+    return BakeQuaternionMapped(track, window, options, 0, [](const Quaternion& q) { return q; });
 }
 
 json::Value ClipToJson(const UnityClip& clip) {

@@ -10,17 +10,23 @@
 #include "export/unity/unity_clips.h"
 #include "export/unity/unity_curves.h"
 #include "export/unity/unity_export.h"
+#include "export/unity/unity_gamma.h"
+#include "export/unity/unity_materials.h"
 #include "export/unity/unity_nodes.h"
 #include "export/unity/unity_space.h"
 #include "io/mdx_animation.h"
 #include "io/mdx_eval_math.h"
+#include "renderer/bls/bls_frame.h"
+#include "renderer/bls/bls_mat_params.h"
 #include "unity_curve_eval.h"
 #include "unity_export_fixtures.h"
 
+#include "whiteout/flakes/pose_request.h"
 #include "whiteout/flakes/util/path_utf8.h"
 
 #include <whiteout/models/fbx/fbx.h>
 #include <whiteout/models/gltf/json.h>
+#include <whiteout/textures/png/parser.h>
 
 #include <algorithm>
 #include <chrono>
@@ -30,6 +36,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <optional>
 #include <random>
 #include <string>
 #include <vector>
@@ -1351,4 +1358,324 @@ TEST_CASE("a step key round-trips through the json", "[unity]") {
     CHECK(back[1].value == 2.0f);
     // The step holds the first key over the span.
     CHECK(uf::EvalUnityCurve(back, 0.4f) == 1.0f);
+}
+
+// ---- Material layers ------------------------------------------------------
+
+namespace {
+
+/// `layers[j]` for (geoset, material, layer), and its index.
+std::pair<usize, const json::Value*> LayerAt(const json::Value& layers, u32 geoset, u32 material, u32 layer) {
+    for (usize j = 0; j < layers.size(); ++j) {
+        const json::Value& entry = layers.at(j);
+        if (entry.u32Of("geoset") == geoset && entry.u32Of("material") == material && entry.u32Of("layer") == layer)
+            return {j, &entry};
+    }
+    return {0, nullptr};
+}
+
+/// The `materialCurves` entry of @p clip for layer @p j and @p prop, as a curve.
+std::optional<UnityCurve> MaterialCurve(const json::Value& clip, usize j, const std::string& prop) {
+    const json::Value& curves = clip.arrayOf("materialCurves");
+    std::optional<UnityCurve> found;
+    for (usize c = 0; c < curves.size(); ++c) {
+        const json::Value& entry = curves.at(c);
+        if (entry.u32Of("layer") != j || entry.stringOf("prop") != prop)
+            continue;
+        REQUIRE_FALSE(found.has_value());
+        found = CurveFromJson(entry.arrayOf("keys"));
+    }
+    return found;
+}
+
+f32 Component(const Vector3f& v, int c) {
+    return c == 0 ? v.x : c == 1 ? v.y : v.z;
+}
+
+std::vector<u32> Timestamps(std::initializer_list<const std::vector<u32>*> tracks) {
+    std::vector<u32> out;
+    for (const std::vector<u32>* t : tracks)
+        out.insert(out.end(), t->begin(), t->end());
+    return out;
+}
+
+json::Value LayeredExport(const fs::path& folder) {
+    Exported e(uf::LayeredEffect());
+    for (int i = 0; i < 7; ++i)
+        e.provider.files[i == 0 ? "Textures\\Quad.blp" : "Textures\\Quad" + std::to_string(i + 1) + ".blp"] =
+            uf::SolidPng();
+    const UnityExportResult result = Export(e, folder);
+    INFO(result.error);
+    REQUIRE(result.ok);
+    return ReadJson(folder / "quad.wc3fx");
+}
+
+} // namespace
+
+TEST_CASE("layer state comes from the renderer tables", "[unity]") {
+    TempDir temp;
+    const json::Value doc = LayeredExport(temp.path);
+    const json::Value& layers = doc.arrayOf("layers");
+    REQUIRE(layers.size() == 9);
+    const char* const gx[7] = {"Opaque", "AlphaKey", "Blend", "Add", "Add", "Modulate", "Modulate2X"};
+    const char* const src[7] = {"One", "One", "SrcAlpha", "SrcAlpha", "SrcAlpha", "DstColor", "DstColor"};
+    const char* const dst[7] = {"Zero", "Zero", "OneMinusSrcAlpha", "One", "One", "Zero", "SrcColor"};
+    const f64 ref[7] = {0.0, 192.0 / 255.0, 4.0 / 255.0, 4.0 / 255.0, 4.0 / 255.0, 4.0 / 255.0, 4.0 / 255.0};
+    for (u32 i = 0; i < 7; ++i) {
+        INFO("layer " << i);
+        const json::Value* layer = LayerAt(layers, 0, 0, i).second;
+        REQUIRE(layer != nullptr);
+        CHECK(layer->u32Of("filterMode") == i);
+        CHECK(layer->stringOf("gxAlpha") == gx[i]);
+        CHECK(layer->stringOf("srcBlend") == src[i]);
+        CHECK(layer->stringOf("dstBlend") == dst[i]);
+        CHECK(layer->numberOf("alphaRef") == Approx(ref[i]).epsilon(0).margin(1e-7));
+        // TwoSided, NoDepthTest, NoDepthSet, Unshaded, Unfogged on layers 0-4.
+        CHECK(layer->stringOf("cull") == (i == 0 ? "Off" : "Back"));
+        CHECK(layer->stringOf("zTest") == (i == 1 ? "Always" : "LessEqual"));
+        CHECK(layer->boolOf("zWrite") == (i < 2));
+        CHECK(layer->boolOf("unshaded") == (i == 3));
+        // Additive and the modulates are unfogged by mode, as the renderer has them.
+        CHECK(layer->boolOf("unfogged") == (i >= 3));
+    }
+    // Draw order: layer order within a geoset, the priority plane between materials.
+    for (u32 i = 1; i < 7; ++i)
+        CHECK(LayerAt(layers, 0, 0, i).second->numberOf("renderQueueOffset") >
+              LayerAt(layers, 0, 0, i - 1).second->numberOf("renderQueueOffset"));
+    CHECK(LayerAt(layers, 1, 1, 0).second->numberOf("renderQueueOffset") >
+          LayerAt(layers, 0, 0, 6).second->numberOf("renderQueueOffset"));
+}
+
+TEST_CASE("promotion state matches ResolveLayerMaterial", "[unity]") {
+    TempDir temp;
+    const json::Value doc = LayeredExport(temp.path);
+    const json::Value& layers = doc.arrayOf("layers");
+    const json::Value* key = LayerAt(layers, 0, 0, 1).second;
+    REQUIRE(key != nullptr);
+    CHECK(key->boolOf("promotable"));
+    const json::Value& promoted = Obj(*key, "promoted");
+    CHECK(promoted.stringOf("gxAlpha") == "Blend");
+    CHECK(promoted.numberOf("alphaRef") == Approx(192.0 / 255.0).epsilon(0).margin(1e-7));
+    CHECK(promoted.stringOf("srcBlend") == "SrcAlpha");
+    CHECK(promoted.stringOf("dstBlend") == "OneMinusSrcAlpha");
+    const json::Value* opaque = LayerAt(layers, 0, 0, 0).second;
+    CHECK(opaque->boolOf("promotable"));
+    CHECK(Obj(*opaque, "promoted").stringOf("gxAlpha") == "Blend");
+    CHECK(Obj(*opaque, "promoted").numberOf("alphaRef") == Approx(4.0 / 255.0).epsilon(0).margin(1e-7));
+    CHECK_FALSE(LayerAt(layers, 0, 0, 2).second->boolOf("promotable"));
+}
+
+TEST_CASE("alpha reference resolves as the renderer's constant buffer", "[unity]") {
+    using renderer::bls::GxMatAlpha;
+    for (const GxMatAlpha mode : {GxMatAlpha::Opaque, GxMatAlpha::AlphaKey, GxMatAlpha::Blend, GxMatAlpha::Add,
+                                  GxMatAlpha::Modulate, GxMatAlpha::Modulate2X})
+        for (const f32 explicitRef : {-1.0f, 0.3f}) {
+            renderer::bls::MatParams mat;
+            mat.alpha = mode;
+            mat.alphaRef = explicitRef;
+            renderer::bls::SdPsCbA cb;
+            renderer::bls::BuildSdPsCbA(cb, renderer::bls::FrameInputs{}, mat);
+            CHECK(renderer::bls::ResolveAlphaRef(mat) == cb.alphaRef);
+        }
+}
+
+TEST_CASE("material curves match the adapter", "[unity]") {
+    TempDir temp;
+    const json::Value doc = LayeredExport(temp.path);
+    const mdx::Model model = uf::LayeredEffect();
+    io::MdxModelAdapter adapter{uf::LayeredEffect()};
+    const json::Value& layers = doc.arrayOf("layers");
+    const usize j = LayerAt(layers, 0, 0, 2).first;
+    const json::Value* layer = LayerAt(layers, 0, 0, 2).second;
+    REQUIRE(layer != nullptr);
+    const mdx::GeosetAnimation& ga = model.geosetAnimations[0];
+    const mdx::Track<f32>& layerAlpha = model.materials[0].layers[2].alphaTracks;
+    const std::vector<u32> keyTimes =
+        Timestamps({&ga.alphaTracks.timestamps, &ga.colorTracks.timestamps, &layerAlpha.timestamps});
+    const json::Value& sequences = doc.arrayOf("sequences");
+    REQUIRE(sequences.size() == model.sequences.size());
+    for (usize q = 0; q < sequences.size(); ++q) {
+        const json::Value& clip = sequences.at(q);
+        INFO(clip.stringOf("name"));
+        const SeqWindow w{static_cast<i32>(model.sequences[q].intervalStart),
+                          static_cast<i32>(model.sequences[q].intervalEnd)};
+        const std::vector<i32> times = SampleTimes(w, keyTimes);
+        const auto frame = [&](i32 ms) {
+            ClipRef ref{static_cast<i32>(q), ms};
+            const PoseRequest request = PoseRequest::OneClip(ref);
+            return adapter.Evaluate(request);
+        };
+        const auto alphaTolerance = [](f32 v) { return RelativeTolerance(v); };
+        const auto colourTolerance = [](f32) { return 1.0f / 255.0f; };
+
+        const std::optional<UnityCurve> la = MaterialCurve(clip, j, "_LayerAlpha");
+        REQUIRE(la.has_value());
+        CheckCurve(*la, w, times,
+                   [&](i32 ms) {
+                       for (const auto& s : frame(ms).layerAlphas)
+                           if (s.materialId == 0 && s.layerIndex == 2)
+                               return s.alpha;
+                       return -1.0f;
+                   },
+                   alphaTolerance);
+        const std::optional<UnityCurve> gaCurve = MaterialCurve(clip, j, "_GeosetAlpha");
+        REQUIRE(gaCurve.has_value());
+        CheckCurve(*gaCurve, w, times, [&](i32 ms) { return frame(ms).geosetAlphas[0]; }, alphaTolerance);
+        const char* const channels[3] = {"_GeosetColor.r", "_GeosetColor.g", "_GeosetColor.b"};
+        for (int c = 0; c < 3; ++c) {
+            INFO(channels[c]);
+            const std::optional<UnityCurve> colour = MaterialCurve(clip, j, channels[c]);
+            REQUIRE(colour.has_value());
+            CheckCurve(*colour, w, times, [&](i32 ms) { return Component(frame(ms).geosetColors[0], c); }, colourTolerance);
+        }
+        // A layer without an alpha track has no curve; the static value rides `static`.
+        CHECK_FALSE(MaterialCurve(clip, LayerAt(layers, 0, 0, 3).first, "_LayerAlpha").has_value());
+    }
+    const json::Value& still = Obj(*layer, "static");
+    CHECK(still.numberOf("layerAlpha") == Approx(1.0).epsilon(0).margin(1e-7));
+    CHECK(still.numberOf("geosetAlpha") == Approx(1.0).epsilon(0).margin(1e-7));
+    CHECK(still.arrayOf("geosetColor").size() == 3);
+}
+
+TEST_CASE("uv animation and texture flipbook", "[unity]") {
+    TempDir temp;
+    const json::Value doc = LayeredExport(temp.path);
+    const mdx::Model model = uf::LayeredEffect();
+    const json::Value& layers = doc.arrayOf("layers");
+    const usize uvLayer = LayerAt(layers, 0, 0, 5).first;
+    const usize flipLayer = LayerAt(layers, 0, 0, 6).first;
+    CHECK(layers.at(uvLayer).numberOf("uvAnimation") == 0);
+    CHECK(layers.at(flipLayer).numberOf("uvAnimation") == -1);
+    const mdx::TextureAnimation& uv = model.textureAnimations[0];
+    const mdx::Track<u32>& flip = model.materials[0].layers[6].textureIdTracks;
+    const json::Value& sequences = doc.arrayOf("sequences");
+    for (usize q = 0; q < sequences.size(); ++q) {
+        const json::Value& clip = sequences.at(q);
+        INFO(clip.stringOf("name"));
+        const SeqWindow w{static_cast<i32>(model.sequences[q].intervalStart),
+                          static_cast<i32>(model.sequences[q].intervalEnd)};
+        const std::vector<i32> times =
+            SampleTimes(w, Timestamps({&uv.translationTracks.timestamps, &uv.scalingTracks.timestamps,
+                                       &flip.timestamps}));
+        const char* const axes[3] = {".x", ".y", ".z"};
+        for (int c = 0; c < 3; ++c) {
+            const std::optional<UnityCurve> t = MaterialCurve(clip, uvLayer, std::string("_UvT") + axes[c]);
+            REQUIRE(t.has_value());
+            CheckCurve(*t, w, times,
+                       [&](i32 ms) {
+                           return Component(io::EvaluateTrackVec3(uv.translationTracks, ms, w.startMs, w.endMs, {0, 0, 0}), c);
+                       },
+                       RelativeTolerance);
+            const std::optional<UnityCurve> s = MaterialCurve(clip, uvLayer, std::string("_UvS") + axes[c]);
+            REQUIRE(s.has_value());
+            CheckCurve(*s, w, times,
+                       [&](i32 ms) {
+                           return Component(io::EvaluateTrackVec3(uv.scalingTracks, ms, w.startMs, w.endMs, {1, 1, 1}), c);
+                       },
+                       RelativeTolerance);
+        }
+        // The rotation runs on global sequence 0, not on the sequences.
+        CHECK_FALSE(MaterialCurve(clip, uvLayer, "_UvR.w").has_value());
+        const std::optional<UnityCurve> index = MaterialCurve(clip, flipLayer, "_TexIndex");
+        REQUIRE(index.has_value());
+        CheckCurve(*index, w, times,
+                   [&](i32 ms) {
+                       return static_cast<f32>(io::EvaluateTrackU32(flip, ms, w.startMs, w.endMs,
+                                                                   model.materials[0].layers[6].textureId));
+                   },
+                   [](f32) { return 0.0f; });
+    }
+    const json::Value& global = doc.arrayOf("globalSequences").at(0);
+    for (const char* prop : {"_UvR.x", "_UvR.y", "_UvR.z", "_UvR.w"})
+        CHECK(MaterialCurve(global, uvLayer, prop).has_value());
+    CHECK_FALSE(MaterialCurve(global, uvLayer, "_UvT.x").has_value());
+}
+
+TEST_CASE("wrap flags follow the sampler", "[unity]") {
+    TempDir temp;
+    const json::Value doc = LayeredExport(temp.path);
+    const json::Value& textures = doc.arrayOf("textures");
+    REQUIRE(textures.size() == 9);
+    CHECK(textures.at(0).boolOf("wrapU"));
+    CHECK_FALSE(textures.at(0).boolOf("wrapV"));
+    CHECK_FALSE(textures.at(1).boolOf("wrapU"));
+    CHECK_FALSE(textures.at(1).boolOf("wrapV"));
+}
+
+TEST_CASE("layer textures pair with the written files", "[unity]") {
+    TempDir temp;
+    const json::Value doc = LayeredExport(temp.path);
+    const json::Value& layers = doc.arrayOf("layers");
+    const json::Value& textures = doc.arrayOf("textures");
+    REQUIRE(layers.size() == 9);
+    REQUIRE(textures.size() == 9);
+    for (usize j = 0; j < layers.size(); ++j) {
+        INFO("layer " << j);
+        const i64 t = static_cast<i64>(layers.at(j).numberOf("texture", -1));
+        REQUIRE(t >= 0);
+        REQUIRE(static_cast<usize>(t) < textures.size());
+        const std::string png = textures.at(static_cast<usize>(t)).stringOf("png");
+        REQUIRE_FALSE(png.empty());
+        CHECK(fs::exists(temp.path / io::FsPathFromUtf8(png)));
+        CHECK(layers.at(j).numberOf("replaceable") == textures.at(static_cast<usize>(t)).numberOf("replaceable"));
+    }
+    CHECK(textures.at(1).stringOf("png") == "textures/Quad2.png");
+    CHECK(LayerAt(layers, 0, 0, 1).second->numberOf("texture") == 1);
+    // Every texture the flipbook can show, its static one included, sorted.
+    const json::Value& ids = LayerAt(layers, 0, 0, 6).second->arrayOf("textureIds");
+    const u32 expected[5] = {0, 1, 2, 3, 6};
+    REQUIRE(ids.size() == 5);
+    for (u32 k = 0; k < 5; ++k)
+        CHECK(ids.at(k).asU32() == expected[k]);
+
+    // Team colour: player 0's red, a 4x4 swatch as the viewer bakes it.
+    const json::Value* team = LayerAt(layers, 1, 1, 0).second;
+    REQUIRE(team != nullptr);
+    CHECK(team->numberOf("replaceable") == 1);
+    const std::string teamPng = textures.at(static_cast<usize>(team->numberOf("texture"))).stringOf("png");
+    const std::string bytes = ReadText(temp.path / io::FsPathFromUtf8(teamPng));
+    const std::optional<textures::Texture> image =
+        textures::png::Parser().parse({reinterpret_cast<const u8*>(bytes.data()), bytes.size()});
+    REQUIRE(image.has_value());
+    REQUIRE(image->mipData(0).size() >= 4);
+    CHECK(image->mipData(0)[0] == 255);
+    CHECK(image->mipData(0)[1] == 3);
+    CHECK(image->mipData(0)[2] == 3);
+    CHECK(textures.at(8).numberOf("replaceable") == 2);
+    CHECK(fs::exists(temp.path / io::FsPathFromUtf8(textures.at(8).stringOf("png"))));
+}
+
+TEST_CASE("an unresolved replaceable texture is reported without a png", "[unity]") {
+    TempDir temp;
+    mdx::Model model = uf::QuadEffect();
+    model.textures[0].fileName.clear();
+    model.textures[0].replaceableId = 11;
+    Exported e(std::move(model));
+    const UnityExportResult result = Export(e, temp.path);
+    INFO(result.error);
+    REQUIRE(result.ok);
+    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    REQUIRE(doc.arrayOf("textures").size() == 1);
+    const json::Value& texture = doc.arrayOf("textures").at(0);
+    CHECK(texture.numberOf("replaceable") == 11);
+    CHECK(texture.find("png") == nullptr);
+    CHECK(std::any_of(result.report.begin(), result.report.end(),
+                      [](const std::string& line) { return line.find("replaceable 11") != std::string::npos; }));
+}
+
+TEST_CASE("gamma error estimate", "[unity]") {
+    using renderer::bls::GxMatAlpha;
+    const f32 b = UnityExportOptions{}.gammaBackground;
+    CHECK(EstimateGammaError(GxMatAlpha::Opaque, 0.5f).maxAbs8 < 0.5f);
+    CHECK(EstimateGammaError(GxMatAlpha::Add, b, b).maxAbs8 < 0.5f);
+    CHECK(EstimateGammaError(GxMatAlpha::Add, 0.5f, b).maxAbs8 > 1.0f);
+    CHECK(EstimateGammaError(GxMatAlpha::Blend, 0.0f, b).maxAbs8 > 1.0f);
+    const GammaError blend = EstimateGammaError(GxMatAlpha::Blend, 0.0f, b);
+    CHECK(blend.mean8 <= blend.maxAbs8);
+    CHECK(blend.mean8 > 0.0f);
+    for (int i = 0; i < 1000; ++i) {
+        const f32 x = static_cast<f32>(i) / 999.0f;
+        CHECK(SrgbToLinear(LinearToSrgb(x)) == Approx(x).epsilon(0).margin(1e-6));
+    }
+    CHECK(SrgbToLinear(0.5f) == Approx(0.214041).epsilon(0).margin(1e-6));
 }

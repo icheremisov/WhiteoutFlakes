@@ -2242,6 +2242,8 @@ add_library(WhiteoutFlakesConvert STATIC
     tools/editor/export/unity/unity_clips.cpp
     tools/editor/export/unity/unity_curves.cpp
     tools/editor/export/unity/unity_export.cpp
+    tools/editor/export/unity/unity_gamma.cpp
+    tools/editor/export/unity/unity_materials.cpp
     tools/editor/export/unity/unity_nodes.cpp
     tools/editor/export/unity/unity_report.cpp
     tools/editor/export/unity/unity_space.cpp
