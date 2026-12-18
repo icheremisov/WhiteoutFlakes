@@ -57,18 +57,57 @@ class Metrics(unittest.TestCase):
         b = square(blank(), 0, 0, 16, 16, (190, 100, 50)).astype(np.float64)
         # A lone pixel in another cell, far off in colour, has no mean worth comparing.
         a[40, 40] = (255, 255, 255)
-        mask = ufc.coverage(a) | ufc.coverage(b)
-        worst, cells = ufc.grid_color(a, b, mask)
+        worst, cells = ufc.grid_color(a, b, ufc.coverage(a), ufc.coverage(b))
         self.assertEqual(cells, 1)
         self.assertAlmostEqual(worst, 10.0)
+
+    def test_grid_colour_averages_each_side_over_its_own_coverage(self):
+        # Same colour, different spots in one cell: no colour difference (the IoU sees the spots).
+        a = square(blank(), 0, 0, 8, 8, (200, 100, 50)).astype(np.float64)
+        b = square(blank(), 8, 8, 16, 16, (200, 100, 50)).astype(np.float64)
+        worst, cells = ufc.grid_color(a, b, ufc.coverage(a), ufc.coverage(b))
+        self.assertEqual(cells, 1)
+        self.assertAlmostEqual(worst, 0.0)
+        # A cell one side leaves empty is skipped rather than compared against the background.
+        worst, cells = ufc.grid_color(a, blank().astype(np.float64), ufc.coverage(a), ufc.coverage(blank()))
+        self.assertEqual(cells, 0)
 
     def test_hist_distance(self):
         a = square(blank(), 0, 0, 16, 16, (250, 250, 250)).astype(np.float64)
         b = square(blank(), 0, 0, 16, 16, (100, 100, 100)).astype(np.float64)
-        mask = ufc.coverage(a) | ufc.coverage(b)
-        self.assertAlmostEqual(ufc.hist_distance(a, a, mask), 0.0)
-        self.assertAlmostEqual(ufc.hist_distance(a, b, mask), 2.0)
-        self.assertEqual(ufc.hist_distance(a, b, np.zeros(mask.shape, bool)), 0.0)
+        c = square(blank(), 30, 30, 50, 50, (250, 250, 250)).astype(np.float64)
+        ma, mb, mc = ufc.coverage(a), ufc.coverage(b), ufc.coverage(c)
+        none = np.zeros(ma.shape, bool)
+        self.assertAlmostEqual(ufc.hist_distance(a, a, ma, ma), 0.0)
+        self.assertAlmostEqual(ufc.hist_distance(a, b, ma, mb), 2.0)
+        self.assertAlmostEqual(ufc.hist_distance(a, c, ma, mc), 0.0)  # same pixels elsewhere
+        self.assertEqual(ufc.hist_distance(a, b, none, none), 0.0)
+        self.assertEqual(ufc.hist_distance(a, b, ma, none), 2.0)
+
+    def test_best_shift_finds_a_lagging_capture(self):
+        def spot(n):
+            m = np.zeros((SIZE, SIZE), bool)
+            m[:, n * 4:n * 4 + 4] = True
+            return m
+        viewer = [spot(n) for n in range(12)]
+        unity = [spot(max(0, n - 3)) for n in range(12)]  # three frames late
+        k, best, zero = ufc.best_shift(viewer, unity, max_shift=5)
+        self.assertEqual(k, 3)
+        self.assertAlmostEqual(best, 1.0)
+        self.assertLess(zero, 0.1)
+        self.assertEqual(ufc.best_shift(viewer, viewer, max_shift=5)[0], 0)
+
+    def test_calibration_hint_clamps_and_refuses_useless_gates(self):
+        good = ufc.calibration_hint(0.8, 20.0, 0.3)
+        self.assertEqual(good, ["--min-iou 0.750", "--max-color 25.0", "--max-hist 0.375"])
+        # Ivan's first run: IoU 0 at frame 0, colour 212.7, histogram 1.683.
+        bad = ufc.calibration_hint(0.0, 212.67, 1.683)
+        self.assertTrue(all("none proposed" in line for line in bad), bad)
+        self.assertIn("0.000", bad[0])
+        self.assertIn("255.0", bad[1])  # clamped, not 265.8
+        self.assertIn("2.000", bad[2])  # clamped, not 2.104
+        near = ufc.calibration_hint(0.37, 100.0, 0.79)
+        self.assertEqual(near, ["--min-iou 0.213", "--max-color 125.0", "--max-hist 0.988"])
 
 
 class StatsMain(unittest.TestCase):
@@ -108,6 +147,12 @@ class StatsMain(unittest.TestCase):
         self.assertIn("above --max-hist", err)
         code, err, _, _ = self.run_stats(v, u, "--max-color", "200", "--max-hist", "2")
         self.assertEqual(code, 0, err)
+
+    def test_report_shows_the_alignment(self):
+        frames = [blank(), square(blank(), 10, 10, 30, 30, (220, 120, 40))]
+        code, err, report, _ = self.run_stats(frames, frames)
+        self.assertEqual(code, 0, err)
+        self.assertIn("Alignment: no frame offset", report)
 
     def test_nothing_on_screen_is_an_error(self):
         code, err, _, _ = self.run_stats([blank()], [blank()])

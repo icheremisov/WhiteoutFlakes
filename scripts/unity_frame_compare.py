@@ -115,6 +115,17 @@ STATS_HIST_BINS = 32
 DEFAULT_MIN_IOU = 0.6
 DEFAULT_MAX_COLOR = 32.0
 DEFAULT_MAX_HIST = 0.5
+# The calibration hint proposes the worst frame with a 25% margin, clamped to each metric's range, and no gate
+# at all when that gate would be past these limits: a min IoU under 0.2, a colour gate over half of 255 or a
+# histogram gate over half of 2 lets plainly different frames through, and the first thing to fix is then
+# why the worst frame is that bad (the alignment line, the report), not the threshold.
+HINT_MARGIN = 1.25
+HINT_LIMIT_IOU = 0.2
+HINT_LIMIT_COLOR = 128.0
+HINT_LIMIT_HIST = 1.0
+# Unity frame n + k is tried against viewer frame n for every k in [-STATS_MAX_SHIFT, STATS_MAX_SHIFT] that keeps
+# at least half the frames; the k with the best mean IoU shows a timing offset between the two captures.
+STATS_MAX_SHIFT = 30
 
 
 def coverage(img, bg=STATS_BACKGROUND, step=STATS_MASK_STEP):
@@ -128,20 +139,22 @@ def iou(a, b):
     return 1.0 if union == 0 else np.count_nonzero(a & b) / union
 
 
-def grid_color(a, b, mask, grid=STATS_GRID, min_px=STATS_MIN_CELL_PX):
-    """Largest channel difference of the mean colours of a and b over mask, per cell of a grid x grid split.
-    Cells with fewer than min_px masked pixels are skipped; (0.0, 0) when none is left."""
-    h, w = mask.shape
+def grid_color(a, b, ma, mb, grid=STATS_GRID, min_px=STATS_MIN_CELL_PX):
+    """Largest channel difference between the mean colour of a over its own mask ma and of b over mb, per cell
+    of a grid x grid split. Each side is averaged over what it covers, so a cell one side leaves empty does
+    not turn into a colour difference against the background: that is what the IoU is for. Cells where
+    either side covers fewer than min_px pixels are skipped; (0.0, 0) when none is left."""
+    h, w = ma.shape
     worst, cells = 0.0, 0
     for gy in range(grid):
         for gx in range(grid):
             ys = slice(gy * h // grid, (gy + 1) * h // grid)
             xs = slice(gx * w // grid, (gx + 1) * w // grid)
-            m = mask[ys, xs]
-            if np.count_nonzero(m) < min_px:
+            ca, cb = ma[ys, xs], mb[ys, xs]
+            if np.count_nonzero(ca) < min_px or np.count_nonzero(cb) < min_px:
                 continue
             cells += 1
-            d = np.abs(a[ys, xs][m].mean(0) - b[ys, xs][m].mean(0)).max()
+            d = np.abs(a[ys, xs][ca].mean(0) - b[ys, xs][cb].mean(0)).max()
             worst = max(worst, float(d))
     return worst, cells
 
@@ -150,22 +163,63 @@ def luma(img):
     return img @ np.array([0.2126, 0.7152, 0.0722])
 
 
-def hist_distance(a, b, mask, bins=STATS_HIST_BINS):
-    """L1 distance (0..2) of the normalised luma histograms of a and b over mask; 0.0 for an empty mask."""
-    if not mask.any():
+def hist_distance(a, b, ma, mb, bins=STATS_HIST_BINS):
+    """L1 distance (0..2) of the normalised luma histograms of a over its own mask ma and b over mb.
+    0.0 when neither covers anything, 2.0 when only one does."""
+    if not ma.any() and not mb.any():
         return 0.0
-    ha, _ = np.histogram(luma(a[mask]), bins=bins, range=(0, 256))
-    hb, _ = np.histogram(luma(b[mask]), bins=bins, range=(0, 256))
+    if not ma.any() or not mb.any():
+        return 2.0
+    ha, _ = np.histogram(luma(a[ma]), bins=bins, range=(0, 256))
+    hb, _ = np.histogram(luma(b[mb]), bins=bins, range=(0, 256))
     return float(np.abs(ha / ha.sum() - hb / hb.sum()).sum())
 
 
 def frame_stats(a, b):
     """The --stats metrics of one pair of frames, and their masks."""
     ma, mb = coverage(a), coverage(b)
-    union = ma | mb
-    color, cells = grid_color(a, b, union)
-    return {"iou": iou(ma, mb), "color": color, "cells": cells, "hist": hist_distance(a, b, union),
+    color, cells = grid_color(a, b, ma, mb)
+    return {"iou": iou(ma, mb), "color": color, "cells": cells, "hist": hist_distance(a, b, ma, mb),
             "viewer_px": int(np.count_nonzero(ma)), "unity_px": int(np.count_nonzero(mb))}, ma, mb
+
+
+def best_shift(masks_v, masks_u, max_shift=STATS_MAX_SHIFT):
+    """(k, mean IoU at k, mean IoU at 0): the shift k for which Unity frame n + k matches viewer frame n best,
+    over the frames both captures have. Positive k: Unity runs k frames behind the viewer. Only shifts that
+    keep at least half the frames count; ties go to the smaller shift."""
+    n = min(len(masks_v), len(masks_u))
+    means = {}
+    for k in range(-max_shift, max_shift + 1):
+        pairs = [(i, i + k) for i in range(n) if 0 <= i + k < n]
+        if not pairs or len(pairs) * 2 < n:
+            continue
+        means[k] = sum(iou(masks_v[i], masks_u[j]) for i, j in pairs) / len(pairs)
+    best = max(means, key=lambda k: (means[k], -abs(k)))
+    return best, means[best], means[0]
+
+
+def calibration_hint(worst_iou, worst_color, worst_hist):
+    """The suggested gates as command-line text, one line per gate: the worst value with the HINT_MARGIN, clamped
+    to the metric's range (IoU 0..1, colour 0..255, histogram 0..2), or why no gate is proposed."""
+    lines = []
+    iou_gate = min(1.0, max(0.0, 1 - (1 - worst_iou) * HINT_MARGIN))
+    if iou_gate < HINT_LIMIT_IOU:
+        lines.append(f"--min-iou: none proposed, the worst frame gives {iou_gate:.3f} (under {HINT_LIMIT_IOU:g}), "
+                     "a gate that passes frames that do not match")
+    else:
+        lines.append(f"--min-iou {iou_gate:.3f}")
+    color_gate = min(255.0, max(0.0, worst_color * HINT_MARGIN))
+    if color_gate > HINT_LIMIT_COLOR:
+        lines.append(f"--max-color: none proposed, the worst frame gives {color_gate:.1f} "
+                     f"(over {HINT_LIMIT_COLOR:g} of 255)")
+    else:
+        lines.append(f"--max-color {color_gate:.1f}")
+    hist_gate = min(2.0, max(0.0, worst_hist * HINT_MARGIN))
+    if hist_gate > HINT_LIMIT_HIST:
+        lines.append(f"--max-hist: none proposed, the worst frame gives {hist_gate:.3f} (over {HINT_LIMIT_HIST:g} of 2)")
+    else:
+        lines.append(f"--max-hist {hist_gate:.3f}")
+    return lines
 
 
 def mask_image(ma, mb):
@@ -198,9 +252,10 @@ def stats_main(argv):
     ap.add_argument("--min-iou", type=float, default=DEFAULT_MIN_IOU,
                     help="intersection over union of the covered pixels")
     ap.add_argument("--max-color", type=float, default=DEFAULT_MAX_COLOR,
-                    help="largest channel difference (8-bit) of the mean colours of a 4x4 cell")
+                    help="largest channel difference (8-bit) of the mean colours of a 4x4 cell, each side "
+                         "averaged over what it covers there")
     ap.add_argument("--max-hist", type=float, default=DEFAULT_MAX_HIST,
-                    help="L1 distance (0..2) of the 32-bin luma histograms of the covered pixels")
+                    help="L1 distance (0..2) of the 32-bin luma histograms, each side over what it covers")
     args = ap.parse_args(argv)
 
     v, u = frames(args.viewer), frames(args.unity)
@@ -219,12 +274,15 @@ def stats_main(argv):
         return html.escape(os.path.relpath(Path(path).resolve(), report.parent))
 
     rows = []
+    masks_v, masks_u = [], []
     for n in sorted(v):
         a, b = load(v[n]), load(u[n])
         if a.shape != b.shape:
             print(f"frame {n}: size {a.shape} vs {b.shape}", file=sys.stderr)
             return 1
         st, ma, mb = frame_stats(a, b)
+        masks_v.append(ma)
+        masks_u.append(mb)
         mpath = mask_dir / f"mask_{n:04d}.png"
         Image.fromarray(mask_image(ma, mb)).save(mpath)
         rows.append((n, st, v[n], u[n], mpath))
@@ -236,6 +294,14 @@ def stats_main(argv):
         return 1
 
     bad = {n: failures(st, args) for n, st, *_ in rows}
+    shift, shift_iou, zero_iou = best_shift(masks_v, masks_u)
+    if shift > 0:
+        shift_text = f"Unity runs {shift} frame(s) behind the viewer"
+    elif shift < 0:
+        shift_text = f"Unity runs {-shift} frame(s) ahead of the viewer"
+    else:
+        shift_text = "no frame offset"
+    shift_text += f" (mean IoU {shift_iou:.3f} at that shift, {zero_iou:.3f} as captured)"
     worst_iou = min(rows, key=lambda r: r[1]["iou"])
     worst_color = max(rows, key=lambda r: r[1]["color"])
     worst_hist = max(rows, key=lambda r: r[1]["hist"])
@@ -249,6 +315,7 @@ def stats_main(argv):
            f"4x4 mean colour max {worst_color[1]['color']:.1f} (#{worst_color[0]}, gate {args.max_color:g}); "
            f"luma histogram L1 max {worst_hist[1]['hist']:.3f} (#{worst_hist[0]}, gate {args.max_hist:g}); "
            f"failing frames: {sum(1 for x in bad.values() if x)}.<br>"
+           f"Alignment: {html.escape(shift_text)}.<br>"
            "Columns: viewer | Unity | coverage (white both, red viewer only, blue Unity only).</p>"]
     for n, st, pa, pb, mpath in rows:
         cls = "f" if bad[n] else "ok"
@@ -261,8 +328,10 @@ def stats_main(argv):
     print(f"frames {len(rows)}  IoU min {worst_iou[1]['iou']:.3f} (#{worst_iou[0]})  "
           f"colour max {worst_color[1]['color']:.2f} (#{worst_color[0]})  "
           f"hist max {worst_hist[1]['hist']:.3f} (#{worst_hist[0]})")
-    print(f"worst x 1.25 (calibration): --min-iou {max(0.0, 1 - (1 - worst_iou[1]['iou']) * 1.25):.3f} "
-          f"--max-color {worst_color[1]['color'] * 1.25:.1f} --max-hist {worst_hist[1]['hist'] * 1.25:.3f}")
+    print(f"alignment: {shift_text}")
+    print(f"worst x {HINT_MARGIN:g} (calibration):")
+    for line in calibration_hint(worst_iou[1]["iou"], worst_color[1]["color"], worst_hist[1]["hist"]):
+        print(f"  {line}")
     print(f"report: {args.out}")
     for gate, label in (("iou", "below --min-iou"), ("color", "above --max-color"), ("hist", "above --max-hist")):
         frames_bad = [n for n, x in bad.items() if gate in x]
