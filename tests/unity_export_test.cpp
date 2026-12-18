@@ -41,6 +41,7 @@
 #include "unity_curve_eval.h"
 #include "unity_export_fixtures.h"
 #include "unity_pe2_eval.h"
+#include "unity_ribbon_eval.h"
 
 #include "whiteout/flakes/pose_request.h"
 #include "whiteout/flakes/util/path_utf8.h"
@@ -3528,4 +3529,162 @@ TEST_CASE("ribbon reference is written with the flag", "[unity][ribbon]") {
     CHECK(trail.stringOf("name") == "Trail");
     CHECK(trail.arrayOf("edges").size() == 120);
     CHECK(trail.arrayOf("samples").size() == 20);
+}
+
+namespace {
+
+/// A node's world matrix drifting through rotations, translation and a little scale.
+Matrix44f RandomRibbonMatrix(std::mt19937& rng, f32 time) {
+    std::uniform_real_distribution<f32> jitter(-0.05f, 0.05f);
+    const f32 yaw = time * 2.1f + jitter(rng);
+    const f32 pitch = std::sin(time * 1.3f) * 0.9f + jitter(rng);
+    const f32 roll = time * 0.7f;
+    const f32 cy = std::cos(yaw), sy = std::sin(yaw);
+    const f32 cp = std::cos(pitch), sp = std::sin(pitch);
+    const f32 cr = std::cos(roll), sr = std::sin(roll);
+    const f32 scale = 1.0f + 0.3f * std::sin(time * 0.5f);
+    // Rows are the images of x, y, z (transform_normal multiplies the row vector).
+    const f32 r[3][3] = {{cy * cp, sy * cp, -sp},
+                         {cy * sp * sr - sy * cr, sy * sp * sr + cy * cr, cp * sr},
+                         {cy * sp * cr + sy * sr, sy * sp * cr - cy * sr, cp * cr}};
+    Matrix44f m = Matrix44f::identity();
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            m.data[i][j] = r[i][j] * scale;
+    m.data[3][0] = 120.0f * std::sin(time * 1.7f) + jitter(rng) * 40.0f;
+    m.data[3][1] = 90.0f * std::cos(time * 0.9f);
+    m.data[3][2] = 60.0f + 40.0f * std::sin(time * 2.3f);
+    return m;
+}
+
+uf::RibbonPose UnityRibbonPose(const UnitySpace& space, const Matrix44f& m) {
+    const auto unit = [](Vector3f v) {
+        const f32 len = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+        return Vector3f{v.x / len, v.y / len, v.z / len};
+    };
+    uf::RibbonPose p;
+    p.pos = ToUnityPosition(space, whiteout::transform_point(Vector3f{0, 0, 0}, m));
+    p.dir = unit(ToUnityDirection(whiteout::transform_normal(Vector3f{0, 0, 1}, m)));
+    p.up = unit(ToUnityDirection(whiteout::transform_normal(Vector3f{0, 1, 0}, m)));
+    return p;
+}
+
+} // namespace
+
+TEST_CASE("ribbon template mirror equals RibbonEmitter", "[unity][ribbon]") {
+    namespace ribbon = renderer::ribbon;
+    const UnitySpace space{UnityExportOptions{}.unitScale};
+    // Scene extent ~300 WC3 units; the mirror runs in Unity space, the renderer in WC3's.
+    const f32 margin = 1e-4f * 300.0f * space.unitScale;
+    struct Case {
+        bool updateFirst;
+        f32 gravity;
+        f32 life;
+        f32 rate;
+    };
+    const Case cases[] = {{true, 0.0f, 0.7f, 45.0f},  {false, 0.0f, 0.7f, 45.0f},
+                          {true, 50.0f, 0.4f, 200.0f}, {false, 50.0f, 0.4f, 200.0f},
+                          {true, -30.0f, 0.1f, 7.0f},  {false, -30.0f, 0.1f, 7.0f}};
+    for (const Case& c : cases) {
+        CAPTURE(c.updateFirst, c.gravity, c.life, c.rate);
+        ribbon::RibbonDesc desc;
+        desc.edgesPerSecond = c.rate;
+        desc.edgeLifespan = c.life;
+        desc.gravity = c.gravity;
+        ribbon::RibbonEmitter sim(desc);
+
+        uf::RibbonSourceMirror source;
+        source.life = sim.SimLifespan();
+        source.rate = desc.edgesPerSecond;
+        uf::RibbonGpuMirror gpu;
+        gpu.life = source.life;
+        gpu.gravity = -desc.behavior.gravitySign * desc.gravity * space.unitScale;
+        gpu.updateFirst = c.updateFirst;
+
+        std::mt19937 rng(1234);
+        std::uniform_int_distribution<int> roll(0, 99);
+        f32 time = 0;
+        usize resets = 0;
+        for (int step = 0; step < 2000; ++step) {
+            const int r = roll(rng);
+            f32 dt = 1.0f / 60.0f;
+            if (r < 3)
+                dt = 0.0f;
+            else if (r < 5)
+                dt = 0.45f;   // a reset when the lifespan is under it
+            else if (r < 10)
+                dt = 1.0f / 24.0f;
+            const f32 visibility = (step / 150) % 4 == 3 ? 0.0f : 1.0f;
+            const f32 above = 20.0f + 10.0f * std::sin(time * 3.0f);
+            const f32 below = 8.0f + 4.0f * std::cos(time * 2.0f);
+            time += dt;
+            const Matrix44f m = RandomRibbonMatrix(rng, time);
+
+            ribbon::RibbonState st;
+            st.transform = m;
+            st.above = above;
+            st.below = below;
+            st.visibility = visibility;
+            sim.SetState(st);
+            const usize before = sim.Edges().size();
+            sim.Update(dt);
+            resets += dt >= source.life && before > 0 ? 1u : 0u;
+
+            source.SetPose(UnityRibbonPose(space, m));
+            gpu.Run(source.Tick(above * space.unitScale, below * space.unitScale, visibility, dt));
+
+            const auto& edges = sim.Edges();
+            REQUIRE(gpu.edges.size() == edges.size());
+            for (usize k = 0; k < edges.size(); ++k) {
+                const Vector3f top = ToUnityPosition(space, edges[k].top);
+                const Vector3f bot = ToUnityPosition(space, edges[k].bot);
+                const uf::RibbonGpuEdge& e = gpu.edges[k];
+                REQUIRE(e.top.x == Catch::Approx(top.x).margin(margin));
+                REQUIRE(e.top.y == Catch::Approx(top.y).margin(margin));
+                REQUIRE(e.top.z == Catch::Approx(top.z).margin(margin));
+                REQUIRE(e.bot.x == Catch::Approx(bot.x).margin(margin));
+                REQUIRE(e.bot.y == Catch::Approx(bot.y).margin(margin));
+                REQUIRE(e.bot.z == Catch::Approx(bot.z).margin(margin));
+                REQUIRE(e.age == Catch::Approx(edges[k].age).margin(1e-5));
+            }
+        }
+        if (source.life < 0.45f)
+            CHECK(resets > 0);
+    }
+}
+
+TEST_CASE("ribbon uv through Wc3Particle equals BuildStrip", "[unity][ribbon]") {
+    namespace ribbon = renderer::ribbon;
+    for (const auto& [rows, cols] : {std::pair{1, 1}, std::pair{2, 3}, std::pair{4, 2}}) {
+        for (i32 slot = 0; slot < rows * cols; ++slot) {
+            ribbon::RibbonDesc desc;
+            desc.edgesPerSecond = 30;
+            desc.edgeLifespan = 0.8f;
+            desc.rows = rows;
+            desc.cols = cols;
+            ribbon::RibbonEmitter sim(desc);
+            ribbon::RibbonState st;
+            st.slot = slot;
+            for (int step = 0; step < 30; ++step) {
+                st.transform = Matrix44f::identity();
+                st.transform.data[3][0] = step * 5.0f;
+                sim.SetState(st);
+                sim.Update(1.0f / 60.0f);
+            }
+            std::vector<renderer::Vertex> verts;
+            REQUIRE(sim.BuildStrip(verts) > 0);
+            const auto& edges = sim.Edges();
+            // Each segment is top0, bot0, top1, bot0, bot1, top1.
+            for (usize i = 0; i + 1 < edges.size(); ++i) {
+                const renderer::Vertex* v = &verts[i * 6];
+                const Vector2f top = uf::RibbonSampleUv(rows, cols, slot, edges[i].age, sim.SimLifespan(), true);
+                const Vector2f bot = uf::RibbonSampleUv(rows, cols, slot, edges[i].age, sim.SimLifespan(), false);
+                // Unity samples with v up: st = (u, 1 - v).
+                CHECK(top.x == Catch::Approx(v[0].uv.x).margin(1e-6));
+                CHECK(top.y == Catch::Approx(1.0f - v[0].uv.y).margin(1e-6));
+                CHECK(bot.x == Catch::Approx(v[1].uv.x).margin(1e-6));
+                CHECK(bot.y == Catch::Approx(1.0f - v[1].uv.y).margin(1e-6));
+            }
+        }
+    }
 }
