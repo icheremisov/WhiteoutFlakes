@@ -302,7 +302,6 @@ std::optional<ChildRef> ChildPackage(const std::string& source, const std::strin
     }
     chain.written[identity] = {key, tree};
     chain.folders.push_back(child.outPath);
-    report.Add("child", key, "written from '" + source + "'");
     return ChildRef{RelativePackagePath(key, fromRoot), tree};
 }
 

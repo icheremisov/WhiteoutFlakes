@@ -4171,8 +4171,6 @@ TEST_CASE("child packages: chains, duplicates, cycles, MDL, missing and stale", 
         return std::find(result.report.begin(), result.report.end(), line) != result.report.end();
     };
     CHECK(has("child PE1 Spawn2: 'Effects\\Missing.mdx' not found: nothing spawns in Unity"));
-    CHECK(has("child B: written from 'Effects\\B.mdx'"));
-    CHECK(has("child B_2: written from 'Other\\B.mdx'"));
 
     // A second export into the same folder writes the same children and nothing more.
     const UnityExportResult again = Export(e, temp.path);
