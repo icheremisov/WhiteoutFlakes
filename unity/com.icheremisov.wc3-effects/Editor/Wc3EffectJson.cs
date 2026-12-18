@@ -113,6 +113,33 @@ namespace Wc3Effects.Editor
             public List<RibbonParams> globalSequences = new();
         }
 
+        /// <summary>One curve per live parameter of a PE1 emitter (stage 4); an empty array when the exporter wrote none.</summary>
+        public class Pe1Params
+        {
+            public Vector4[] rate, speed, latitude, longitude, gravity, lifeSpan, visible;
+        }
+
+        /// <summary>A PE1 emitter: <c>model</c> is the path the MDX names, <c>child</c> its package from this one, if exported.</summary>
+        public class Pe1
+        {
+            public string name, node, model, child;
+            public float lifeSpan;
+            public List<Pe1Params> sequences = new();
+            public List<Pe1Params> globalSequences = new();
+        }
+
+        /// <summary>
+        /// An event object: whole-ms keys per sequence, relative to its start, or <c>globalKeys</c> on global sequence
+        /// <c>global</c> (-1 for none). <c>child</c> is an SPN's package from this one, if exported.
+        /// </summary>
+        public class Event
+        {
+            public string name, kind, id, node, model, child;
+            public int global = -1;
+            public List<int[]> sequences = new();
+            public int[] globalKeys = Array.Empty<int>();
+        }
+
         public class Camera
         {
             public string name;
@@ -128,7 +155,7 @@ namespace Wc3Effects.Editor
         /// <summary>0 when the document carries none.</summary>
         public int schemaVersion;
         /// <summary>The newest <see cref="schemaVersion"/> this reader understands.</summary>
-        public const int SupportedSchema = 3;
+        public const int SupportedSchema = 4;
         public List<Texture> textures = new();
         public List<Node> nodes = new();
         public List<Geoset> geosets = new();
@@ -137,6 +164,8 @@ namespace Wc3Effects.Editor
         public List<Layer> layers = new();
         public List<Emitter> emitters = new();
         public List<Ribbon> ribbons = new();
+        public List<Pe1> pe1 = new();
+        public List<Event> events = new();
         public List<Camera> cameras = new();
         public List<string> report = new();
 
@@ -207,6 +236,14 @@ namespace Wc3Effects.Editor
             if (fx.schemaVersion >= 3)
                 foreach (var o in Objs(root, "ribbons"))
                     fx.ribbons.Add(ReadRibbon(o));
+            // PE1 emitters and events arrived with schema 4.
+            if (fx.schemaVersion >= 4)
+            {
+                foreach (var o in Objs(root, "pe1"))
+                    fx.pe1.Add(ReadPe1(o));
+                foreach (var o in Objs(root, "events"))
+                    fx.events.Add(ReadEvent(o));
+            }
             foreach (var o in Objs(root, "cameras"))
                 fx.cameras.Add(new Camera
                 {
@@ -315,6 +352,50 @@ namespace Wc3Effects.Editor
                 colorR = ReadKeys(o, "colorR"), colorG = ReadKeys(o, "colorG"), colorB = ReadKeys(o, "colorB"),
                 slot = ReadKeys(o, "slot"), visible = ReadKeys(o, "visible"),
             };
+
+        static Pe1 ReadPe1(Dictionary<string, object> o)
+        {
+            var e = new Pe1
+            {
+                name = Str(o, "name"),
+                node = Str(o, "node"),
+                model = Str(o, "model"),
+                child = Str(o, "child"),
+                lifeSpan = Num(o, "lifeSpan"),
+            };
+            foreach (var p in Objs(o, "sequences"))
+                e.sequences.Add(ReadPe1Params(p));
+            foreach (var p in Objs(o, "globalSequences"))
+                e.globalSequences.Add(ReadPe1Params(p));
+            return e;
+        }
+
+        static Pe1Params ReadPe1Params(Dictionary<string, object> o) =>
+            new()
+            {
+                rate = ReadKeys(o, "rate"), speed = ReadKeys(o, "speed"), latitude = ReadKeys(o, "latitude"),
+                longitude = ReadKeys(o, "longitude"), gravity = ReadKeys(o, "gravity"),
+                lifeSpan = ReadKeys(o, "lifeSpan"), visible = ReadKeys(o, "visible"),
+            };
+
+        static Event ReadEvent(Dictionary<string, object> o)
+        {
+            var e = new Event
+            {
+                name = Str(o, "name"),
+                kind = Str(o, "kind"),
+                id = Str(o, "id"),
+                node = Str(o, "node"),
+                model = Str(o, "model"),
+                child = Str(o, "child"),
+                global = Int(o, "global", -1),
+                globalKeys = Nums(o, "globalKeys").Select(v => (int)v).ToArray(),
+            };
+            if (o.TryGetValue("sequences", out var s))
+                foreach (var keys in Arr(s))
+                    e.sequences.Add(Arr(keys).Select(v => (int)(double)v).ToArray());
+            return e;
+        }
 
         static Vector4[] ReadKeys(Dictionary<string, object> o, string key) =>
             o.TryGetValue(key, out var k)

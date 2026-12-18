@@ -18,7 +18,7 @@ namespace Wc3Effects.Tests
         {
             Assert.AreEqual(0, Wc3Effects.Editor.Wc3EffectJson.Parse("{}").schemaVersion);
             Assert.AreEqual(2, Wc3Effects.Editor.Wc3EffectJson.Parse("{\"schemaVersion\": 2}").schemaVersion);
-            Assert.AreEqual(3, Wc3Effects.Editor.Wc3EffectJson.SupportedSchema);
+            Assert.AreEqual(4, Wc3Effects.Editor.Wc3EffectJson.SupportedSchema);
         }
 
         const string Fixtures = "Assets/Wc3Fixtures";

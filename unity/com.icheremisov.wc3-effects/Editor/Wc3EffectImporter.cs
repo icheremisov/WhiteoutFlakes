@@ -16,7 +16,7 @@ namespace Wc3Effects.Editor
     /// same name and the PNGs in <c>textures/</c>: one Renderer per WC3 layer, its materials, the clips.
     /// </summary>
     // Imported after the FBX and the PNGs, which it reads.
-    [ScriptedImporter(6, "wc3fx", 1000)]
+    [ScriptedImporter(7, "wc3fx", 1000)]
     public class Wc3EffectImporter : ScriptedImporter
     {
         // Team colour is baked into the exported PNGs and WC3_REPLACEABLE is never enabled on them, so
@@ -123,6 +123,9 @@ namespace Wc3Effects.Editor
             data.emitters = BuildEmitters(fx, nodes, textures, root.transform, background, emitterBinders);
             var ribbonSources = new List<(Wc3RibbonSource source, int index)>();
             data.ribbons = BuildRibbons(fx, nodes, textures, root.transform, background, ribbonSources);
+            var spawners = new List<(Wc3ModelSpawner spawner, int index)>();
+            data.pe1 = BuildPe1(fx, nodes, dir, root.transform, spawners);
+            data.events = BuildEvents(fx, nodes, dir, root.transform);
 
             data.sequences = fx.sequences
                 .Select((s, i) => MakeSequence(s, $"clip{i}", fx, nodes, renderers, root.transform)).ToArray();
@@ -187,6 +190,13 @@ namespace Wc3Effects.Editor
                 rso.FindProperty("data").objectReferenceValue = data;
                 rso.FindProperty("index").intValue = index;
                 rso.ApplyModifiedPropertiesWithoutUndo();
+            }
+            foreach (var (spawner, index) in spawners)
+            {
+                var mso = new SerializedObject(spawner);
+                mso.FindProperty("data").objectReferenceValue = data;
+                mso.FindProperty("index").intValue = index;
+                mso.ApplyModifiedPropertiesWithoutUndo();
             }
 
             ctx.AddObjectToAsset("data", data);
@@ -360,6 +370,142 @@ namespace Wc3Effects.Editor
                 renderer.sortingOrder = r.priorityPlane;
             else
                 Warn($"ribbon {r.name}: no VFXRenderer to carry priorityPlane {r.priorityPlane}");
+        }
+
+        /// <summary>
+        /// The child packages this one names (PE1 and SPN, stage 4), as project paths: Unity imports them first, so
+        /// their prefabs are there for <see cref="LoadChild"/>.
+        /// </summary>
+        static string[] GatherDependenciesFromSourceFile(string path)
+        {
+            try
+            {
+                var fx = Wc3EffectJson.Parse(File.ReadAllText(path));
+                var dir = Path.GetDirectoryName(path)!.Replace('\\', '/');
+                return fx.pe1.Select(e => e.child).Concat(fx.events.Select(e => e.child))
+                    .Where(c => !string.IsNullOrEmpty(c)).Select(c => ProjectPath(dir, c)).Distinct().ToArray();
+            }
+            catch (Exception)
+            {
+                // A broken document fails in OnImportAsset, where the error has a context to go to.
+                return Array.Empty<string>();
+            }
+        }
+
+        /// <summary><paramref name="relative"/> (forward slashes, maybe <c>../</c>) from folder <paramref name="dir"/>, as a project path.</summary>
+        internal static string ProjectPath(string dir, string relative)
+        {
+            var parts = new List<string>(dir.Replace('\\', '/').Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries));
+            foreach (var part in relative.Replace('\\', '/').Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (part == ".")
+                    continue;
+                if (part == ".." && parts.Count > 0)
+                    parts.RemoveAt(parts.Count - 1);
+                else
+                    parts.Add(part);
+            }
+            return string.Join("/", parts);
+        }
+
+        // The child package's prefab, imported before this one (GatherDependenciesFromSourceFile); null and a
+        // warning when it is not there, and the particles or the event still run without it.
+        GameObject LoadChild(string dir, string relative, string what)
+        {
+            if (string.IsNullOrEmpty(relative))
+                return null;
+            var path = ProjectPath(dir, relative);
+            ctx.DependsOnArtifact(path);
+            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+            if (prefab == null)
+                Warn($"{what}: child package {path} is missing or not imported; it spawns no model");
+            else if (!prefab.TryGetComponent<Wc3EffectPlayer>(out _))
+            {
+                Warn($"{what}: {path} has no Wc3EffectPlayer; it spawns no model");
+                prefab = null;
+            }
+            return prefab;
+        }
+
+        // One Wc3ModelSpawner per PE1 under its node, at the node's origin (the renderer emits from there); none for
+        // a PE1 with no model, which the viewer skips too.
+        Wc3EffectData.Pe1[] BuildPe1(Wc3EffectJson fx, Transform[] nodes, string dir, Transform root,
+            List<(Wc3ModelSpawner, int)> spawners)
+        {
+            var result = new Wc3EffectData.Pe1[fx.pe1.Count];
+            for (var i = 0; i < fx.pe1.Count; ++i)
+            {
+                var e = fx.pe1[i];
+                result[i] = new Wc3EffectData.Pe1
+                {
+                    name = e.name,
+                    path = "",
+                    model = e.model ?? "",
+                    lifeSpan = e.lifeSpan,
+                    sequences = e.sequences.Select(MakePe1Params).ToArray(),
+                    globalSequences = e.globalSequences.Select(MakePe1Params).ToArray(),
+                };
+                if (string.IsNullOrEmpty(e.model))
+                    continue;
+                var nodeIndex = fx.nodes.FindIndex(n => n.name == e.node);
+                var parent = nodeIndex >= 0 ? nodes[nodeIndex] : null;
+                if (parent == null)
+                {
+                    Warn($"pe1 {e.name}: node '{e.node}' is not in the FBX; it hangs from the root");
+                    parent = root;
+                }
+                var childName = e.name;
+                for (var n = 1; HasChild(parent, childName); ++n)
+                    childName = $"{e.name}_{n}";
+                if (childName != e.name)
+                    Warn($"pe1 {e.name}: another object of that name hangs from '{parent.name}'; renamed {childName}");
+                var go = new GameObject(childName);
+                var t = go.transform;
+                t.SetParent(parent, false);
+                t.localPosition = Vector3.zero;
+                t.localRotation = Quaternion.identity;
+                t.localScale = Vector3.one;
+                spawners.Add((go.AddComponent<Wc3ModelSpawner>(), i));
+                result[i].path = AnimationUtility.CalculateTransformPath(t, root);
+                result[i].child = LoadChild(dir, e.child, $"pe1 {e.name}");
+            }
+            return result;
+        }
+
+        static Wc3EffectData.Pe1Params MakePe1Params(Wc3EffectJson.Pe1Params p) =>
+            new()
+            {
+                rate = MakeCurve(p.rate, null), speed = MakeCurve(p.speed, null),
+                latitude = MakeCurve(p.latitude, null), longitude = MakeCurve(p.longitude, null),
+                gravity = MakeCurve(p.gravity, null), lifeSpan = MakeCurve(p.lifeSpan, null),
+                visible = MakeCurve(p.visible, null),
+            };
+
+        // The events, their nodes as paths for the player to find; an SPN's child package as its prefab (R27, R28).
+        Wc3EffectData.Event[] BuildEvents(Wc3EffectJson fx, Transform[] nodes, string dir, Transform root)
+        {
+            var result = new Wc3EffectData.Event[fx.events.Count];
+            for (var i = 0; i < fx.events.Count; ++i)
+            {
+                var e = fx.events[i];
+                var nodeIndex = fx.nodes.FindIndex(n => n.name == e.node);
+                var node = nodeIndex >= 0 ? nodes[nodeIndex] : null;
+                if (node == null)
+                    Warn($"event {e.name}: node '{e.node}' is not in the FBX; it fires at the root");
+                result[i] = new Wc3EffectData.Event
+                {
+                    name = e.name,
+                    kind = e.kind ?? "unknown",
+                    id = e.id ?? "",
+                    path = node != null ? AnimationUtility.CalculateTransformPath(node, root) : "",
+                    global = e.global,
+                    sequences = e.sequences.Select(k => new Wc3EffectData.EventKeys { ms = k }).ToArray(),
+                    globalKeys = e.globalKeys,
+                    model = e.model ?? "",
+                    child = e.kind == "SPN" ? LoadChild(dir, e.child, $"event {e.name}") : null,
+                };
+            }
+            return result;
         }
 
         static Wc3EffectData.RibbonParams MakeRibbonParams(Wc3EffectJson.RibbonParams p) =>
