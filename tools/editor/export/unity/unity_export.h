@@ -1,9 +1,8 @@
 #pragma once
 
 // ============================================================================
-// Export to Unity: a classic MDX as a package the wc3-effects Unity importer
-// reads — `<stem>.fbx` (meshes, skin and nodes in bind pose, no animation),
-// `<stem>.wc3fx` (JSON), `textures/*.png` and `report.txt`.
+// Export to Unity: a classic MDX as a package the Effect Kit Unity importer
+// reads from a temporary .effect.json, a bind-pose FBX and shared PNGs.
 // ============================================================================
 
 #include "../export_common.h"
@@ -19,9 +18,9 @@ struct UnityExportResult {
     bool ok = false;
     /// The package folder (`subject.outPath`).
     std::filesystem::path folder;
-    /// What the package leaves out; the same lines are in `report.txt`.
+    /// What the package leaves out; optional copy in `<stem>_Report.txt`.
     std::vector<std::string> report;
-    /// The child packages written, `children/<Key>/` of the folder; a child before
+    /// The sibling child sources written; a child before
     /// the one that spawns it.
     std::vector<std::filesystem::path> children;
     std::string error;

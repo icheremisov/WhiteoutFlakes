@@ -56,14 +56,14 @@ struct MaterialClip {
 ::whiteout::models::gltf::json::Value BakeMaterialCurves(const mdx::Model& model, const MaterialClip& clip,
                                                          const UnityExportOptions& options);
 
-/// `layers` of the `.wc3fx`. @p materials are the adapter's, for the flags the
+/// `layers` of the `.effect.json`. @p materials are the adapter's, for the flags the
 /// renderer reads; layer j's `texture` indexes `textures`, which holds the
 /// model's textures in order. Blend and Add layers get a gamma line in @p report.
 ::whiteout::models::gltf::json::Value LayersJson(const mdx::Model& model,
                                                  const std::vector<renderer::model::MaterialData>& materials,
                                                  const UnityExportOptions& options, UnityReport& report);
 
-/// The `gxAlpha` name of a blend mode, as the `.wc3fx` writes it.
+/// The `gxAlpha` name of a blend mode, as the `.effect.json` writes it.
 const char* GxAlphaName(renderer::bls::GxMatAlpha alpha);
 
 /// The colour of Warcraft III player @p player, red first; an unknown player is red.

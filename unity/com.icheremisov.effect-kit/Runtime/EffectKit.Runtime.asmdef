@@ -1,0 +1,9 @@
+{
+  "name": "EffectKit.Runtime",
+  "rootNamespace": "EffectKit",
+  "references": [],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "autoReferenced": true
+}

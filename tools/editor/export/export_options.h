@@ -530,7 +530,7 @@ struct FbxExportOptions {
 /// The player colours a Unity package knows: `UnityExportOptions::teamColor` is below this.
 inline constexpr u32 kUnityPlayerColors = 12;
 
-/// Out to the Unity package (`.fbx` + `.wc3fx` + PNGs) the wc3-effects importer reads.
+/// Out to the Unity package (FBX + temporary .effect.json + shared PNGs) the Effect Kit importer reads.
 struct UnityExportOptions {
     /// Unity metres per Warcraft III unit.
     f32 unitScale = 1.0f / 128.0f;
@@ -542,10 +542,15 @@ struct UnityExportOptions {
     u32 teamColor = 0;
     /// The background the gamma emulation of additive layers is fitted against.
     f32 gammaBackground = 0.16f;
-    /// `<model>.reference.json` is written beside the package: the PE2 emitters
+    /// `<model>.reference.json` is written beside the package: the sprite emitters
     /// simulated over 8 seeds. Seed 0 alone sizes the capacity tiers either way, so
     /// the package does not change with this.
     bool reference = false;
+    bool report = false;
+    /// Compatibility with explicit .effect.json requests and old test fixtures.
+    bool legacy = false;
+    /// A CLI batch always exports each model into a subdirectory of the batch root.
+    bool batch = false;
     /// As `MdxExportOptions::clips`; empty keeps every sequence.
     std::vector<ClipPick> clips;
 
@@ -557,6 +562,7 @@ struct UnityExportOptions {
         v.field("teamColor", teamColor);
         v.field("gammaBackground", gammaBackground);
         v.field("reference", reference);
+        v.field("report", report);
     }
 };
 

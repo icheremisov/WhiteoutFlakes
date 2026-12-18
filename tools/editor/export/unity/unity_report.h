@@ -1,7 +1,7 @@
 #pragma once
 
 // What the Unity export could not carry, one line per loss. Written as
-// `report.txt` and as the `report` array of the `.wc3fx`.
+// `<stem>_Report.txt`.
 
 #include <string>
 #include <string_view>

@@ -71,7 +71,7 @@ std::array<UnityCurve, 4> BakeRotation(const mdx::Track<Quaternion>& track, SeqW
 std::array<UnityCurve, 4> BakeQuaternion(const mdx::Track<Quaternion>& track, SeqWindow window,
                                          const UnityExportOptions& options);
 
-/// `sequences[k]` / `globalSequences[k]` of the `.wc3fx`.
+/// `sequences[k]` / `globalSequences[k]` of the `.effect.json`.
 ::whiteout::models::gltf::json::Value ClipToJson(const UnityClip& clip);
 
 } // namespace whiteout::flakes::tools::unity_export

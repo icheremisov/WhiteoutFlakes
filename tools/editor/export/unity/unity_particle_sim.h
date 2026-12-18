@@ -2,7 +2,7 @@
 
 // ============================================================================
 // The reference a Unity export is checked against (spec §6.6, §6.11): the
-// model's PE2 emitters run through the renderer's own particle system, as the
+// model's sprite emitters run through the renderer's own particle system, as the
 // actor drives them, one clip at a time. Its peaks size the capacity tiers and
 // feed the budget; with `UnityExportOptions::reference` it is also written out.
 // ============================================================================
@@ -48,6 +48,8 @@ struct ReferenceSample {
 struct EmitterReference {
     /// Live particles after each step (step k at time (k+1)·dt), over the seeds.
     std::vector<f32> aliveMean, aliveMin, aliveMax;
+    /// Aligned per-step counts for shared buffers, independent of the optional multi-seed report.
+    std::vector<u32> aliveSeedZero;
     /// Seconds from the clip's start of each burst that emitted particles (seed 0).
     std::vector<f32> squirtTimes;
     /// Every `kReferenceSampleEvery` steps, from the first.
@@ -88,7 +90,7 @@ ReferenceSet SimulateReference(const io::MdxModelAdapter& adapter, const std::ve
 /// the largest tier gets 8192 and a line in @p report.
 void AssignTiers(std::vector<UnityEmitter>& emitters, const ReferenceSet& reference, UnityReport& report);
 
-/// `budget` of the `.wc3fx` into @p doc and its lines into @p report: peaks,
+/// `budget` of the `.effect.json` into @p doc and its lines into @p report: peaks,
 /// systems, outputs (a head and a tail count apart), tiers and the emitters'
 /// texture memory, from @p textureBytes by model texture index.
 void ReportBudget(const std::vector<UnityEmitter>& emitters, const ReferenceSet& reference,

@@ -1146,13 +1146,13 @@ ExportRun ModelExportService::PrepareUnity(const std::filesystem::path& folder, 
             return outcome;
         }
         outcome.ok = true;
-        const std::filesystem::path written = result.folder / io::FsPathFromUtf8(subject.modelName + ".wc3fx");
+        const auto written = result.folder / io::FsPathFromUtf8(subject.modelName + (options.legacy ? ".effect.json" : ".fbx"));
         outcome.files.push_back(written);
         outcome.summary.push_back(Format("Saved Unity package: %s", io::PathToUtf8(written).c_str()));
         for (const std::filesystem::path& child : result.children)
             outcome.summary.push_back(Format("Saved child package: %s", io::PathToUtf8(child).c_str()));
         for (const std::string& line : result.report)
-            outcome.summary.push_back("Not exported: " + line);
+            outcome.summary.push_back("Unity report: " + line);
         return outcome;
     };
 }

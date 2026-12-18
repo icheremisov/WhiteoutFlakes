@@ -364,7 +364,7 @@ u32 CapacityTier(f32 need) {
 }
 
 std::string EmitterTemplate(const UnityEmitter& emitter) {
-    return "PE2_" + emitter.blend + (emitter.modelSpace ? "_Local_" : "_World_") + std::to_string(emitter.tier);
+    return "Sprite_" + emitter.blend + (emitter.modelSpace ? "_Local_" : "_World_") + std::to_string(emitter.tier);
 }
 
 json::Value EmittersJson(const std::vector<UnityEmitter>& emitters) {

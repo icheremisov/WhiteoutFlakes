@@ -104,12 +104,12 @@ def dilate(m, r):
 # compare by what they cover and by their colours in the large, not pixel by pixel.
 # Colour and histogram are distribution-level: each side's covered pixels, pooled over a window of
 # 2 x --window + 1 frames around the frame. The first Mac run (2026-12-18) compared mean colours per
-# cell of a 4x4 grid: with Pe2CompareEffect's ~40 particles a cell holds one to three of them, each a
+# cell of a 4x4 grid: with SpriteCompareEffect's ~40 particles a cell holds one to three of them, each a
 # pure flipbook cell (red, green, blue, white by age), so two random draws gave green against red in the
 # same cell (frame 51: 198.9 of 255) and no gate could tell that from a bug. The grid stays in the
 # report as information. The noise floor to calibrate against is Unity against Unity with two seeds
-# (Wc3CaptureRunner -seed), see the status doc.
-# CALIBRATED on Pe2CompareEffect/Stand (2026-12-18, Mac, 60 frames, 512x512, viewer vs Unity -seed 1):
+# (EffectCaptureRunner -seed), see the status doc.
+# CALIBRATED on SpriteCompareEffect/Stand (2026-12-18, Mac, 60 frames, 512x512, viewer vs Unity -seed 1):
 # no frame offset (mean IoU 0.742); IoU min 0.652 (#22); colour max 54.68 (#21, mean 129 121 96 vs
 # 184 154 125) and luma histogram L1 0.594 (#17), both over 11-frame windows. Unity -seed 1 against -seed 2,
 # the noise floor: colour max 39.11 (#21), histogram max 0.470 (#21), 1.40x and 1.27x of the viewer run

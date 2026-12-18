@@ -1,11 +1,11 @@
 #pragma once
 
-// What a ribbon template does per tick (Wc3RibbonSource.cs on the CPU, Wc3Ribbon.hlsl on the
+// What a ribbon template does per tick (RibbonSource.cs on the CPU, FxRibbon.hlsl on the
 // GPU), line for line and in Unity space, so the tests can hold both to the renderer's
 // RibbonEmitter (R19):
 //
 //   CPU  Prep: clamp dt, reset the trail past a lifespan (a new epoch), gate the emission and
-//        advance the carry; the burst goes to the graph as Wc3Emit with count + 1 spawns.
+//        advance the carry; the burst goes to the graph as FxEmit with count + 1 spawns.
 //   GPU  Initialize: spawn i < count is the interpolated edge i + 1, already aged by this
 //        tick's move; spawn count is the head, at the current pose and age 0. Both record the
 //        tick as their birth step.
@@ -33,7 +33,7 @@ struct RibbonPose {
     Vector3f up{-1, 0, 0};
 };
 
-/// What Wc3RibbonSource hands the graph for one tick.
+/// What RibbonSource hands the graph for one tick.
 struct RibbonTickInput {
     RibbonPose prev, curr;
     f32 above = 0, below = 0;   ///< Unity units.
@@ -46,7 +46,7 @@ struct RibbonTickInput {
     i32 epoch = 0;
 };
 
-/// Wc3RibbonSource: the CPU half of the tick.
+/// RibbonSource: the CPU half of the tick.
 struct RibbonSourceMirror {
     f32 life = 1;   ///< SimLifespan.
     f32 rate = 0;
@@ -108,7 +108,7 @@ inline Vector3f RibbonAdd(const Vector3f& a, const Vector3f& b, f32 s) {
     return {a.x + b.x * s, a.y + b.y * s, a.z + b.z * s};
 }
 
-/// Wc3Ribbon.hlsl Initialize for spawn @p index of a tick.
+/// FxRibbon.hlsl Initialize for spawn @p index of a tick.
 inline RibbonGpuEdge RibbonInit(const RibbonTickInput& in, f32 gravity, i32 index) {
     RibbonGpuEdge e;
     e.birthStep = in.step;
@@ -142,7 +142,7 @@ inline RibbonGpuEdge RibbonInit(const RibbonTickInput& in, f32 gravity, i32 inde
     return e;
 }
 
-/// Wc3Ribbon.hlsl Update: false kills the edge.
+/// FxRibbon.hlsl Update: false kills the edge.
 inline bool RibbonUpdate(const RibbonTickInput& in, f32 life, f32 gravity, RibbonGpuEdge& e) {
     if (e.birthStep == in.step)
         return true;
@@ -180,14 +180,14 @@ struct RibbonGpuMirror {
     }
 };
 
-/// R17: the uv the Wc3Particle fragment samples for a ribbon vertex, with Wc3FlipBook =
-/// (rows, cols), Wc3Cell = slotCol * rows + slotRow, uv.x = age / life, uv.y = 1 on top.
+/// R17: the uv the FxParticle fragment samples for a ribbon vertex, with FxFlipBook =
+/// (rows, cols), FxCell = slotCol * rows + slotRow, uv.x = age / life, uv.y = 1 on top.
 inline Vector2f RibbonSampleUv(i32 rows, i32 cols, i32 slot, f32 age, f32 life, bool top) {
     rows = (std::max)(rows, 1);
     cols = (std::max)(cols, 1);
     slot = std::clamp(slot, 0, rows * cols - 1);
     const f32 cell = static_cast<f32>((slot % cols) * rows + slot / cols);
-    // Wc3Particle.hlsl, flipBook = (rows, cols).
+    // FxParticle.hlsl, flipBook = (rows, cols).
     const f32 fbCols = static_cast<f32>(rows);
     const f32 fbRows = static_cast<f32>(cols);
     const f32 c = std::floor(cell + 0.5f);

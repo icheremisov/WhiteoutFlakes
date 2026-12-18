@@ -227,6 +227,14 @@ can also [read it here](guide/markdown/edit-mode.md).
 - **Command line.** Exports also run without the window: `--export-mdx`,
   `--export-m3`, `--export-gltf`, `--export-fbx`, `--export-unity`, `--export-obj`,
   `--commit-mdx`, `--commit-m3`, and more.
+- **Unity.** Install [Effect Kit](unity/com.icheremisov.effect-kit/README.md) and export each effect
+  under `Assets`, for example `--export-unity Assets/Effects/Flash`. Sibling effects automatically
+  reuse identical PNGs in `Assets/Effects/Textures`. For an external export, copy the entire export
+  folder including `Textures` and the temporary `.effect.json` into the project. Unity consumes the
+  JSON alongside a standard FBX to create a prefab, config, materials and clips, then removes
+  the transfer after a successful build. Use `--unity-report` or `--unity-reference` for optional diagnostics.
+  Use Effect Event Listener on an instance or subscribe to `EffectPlayer.EventFired` for timed signals.
+  Choose a new folder for each addition. Automatic import preserves existing prefabs and edits.
 
 ## Web viewer
 

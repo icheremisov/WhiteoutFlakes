@@ -1,7 +1,7 @@
 {
   "dependencies": {
-    "com.icheremisov.wc3-effects": {
-      "version": "file:../../com.icheremisov.wc3-effects",
+    "com.icheremisov.effect-kit": {
+      "version": "file:../../com.icheremisov.effect-kit",
       "depth": 0,
       "source": "local",
       "dependencies": {

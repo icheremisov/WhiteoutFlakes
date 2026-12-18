@@ -2238,7 +2238,7 @@ add_library(WhiteoutFlakesConvert STATIC
     # The shared staging and texture half of glTF, FBX and OBJ (FBX_OBJ_DESIGN §6).
     tools/editor/export/interchange_export.cpp
     tools/editor/export/fbx_export.cpp
-    # "Export to Unity": the package the wc3-effects importer reads.
+    # "Export to Unity": the package the Effect Kit importer reads.
     tools/editor/export/unity/unity_batch.cpp
     tools/editor/export/unity/unity_children.cpp
     tools/editor/export/unity/unity_clips.cpp
@@ -2250,8 +2250,8 @@ add_library(WhiteoutFlakesConvert STATIC
     tools/editor/export/unity/unity_materials.cpp
     tools/editor/export/unity/unity_nodes.cpp
     tools/editor/export/unity/unity_particle_sim.cpp
-    tools/editor/export/unity/unity_pe1.cpp
-    tools/editor/export/unity/unity_pe1_sim.cpp
+    tools/editor/export/unity/unity_model_emitters.cpp
+    tools/editor/export/unity/unity_model_emitters_sim.cpp
     tools/editor/export/unity/unity_report.cpp
     tools/editor/export/unity/unity_ribbon_sim.cpp
     tools/editor/export/unity/unity_ribbons.cpp

@@ -1,4 +1,4 @@
-Assets/Wc3Fixtures/
+Assets/EffectFixtures/
 Library/
 Temp/
 Logs/
@@ -6,4 +6,6 @@ UserSettings/
 obj/
 *.csproj
 *.sln
-Assets/Wc3Fixtures.meta
+Assets/EffectFixtures.meta
+Assets/EffectKit.Generated/
+Assets/EffectKit.Generated.meta

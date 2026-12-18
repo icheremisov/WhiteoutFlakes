@@ -58,10 +58,6 @@ std::string ChildKey(std::string_view source, std::set<std::string>& taken) {
     return key;
 }
 
-std::string RelativePackagePath(const std::string& key, bool fromRoot) {
-    return (fromRoot ? std::string(kChildFolder) + "/" : std::string("../")) + key + "/" + key + ".wc3fx";
-}
-
 std::optional<mdx::Model> ReadChildModel(io::IContentProvider& provider, const std::string& source,
                                          std::string& error) {
     std::vector<std::string> tries{source};

@@ -1,0 +1,13 @@
+{
+  "name": "com.icheremisov.effect-kit",
+  "displayName": "Effect Kit",
+  "version": "0.1.0",
+  "unity": "6000.6",
+  "description": "Build and play layered URP effects with animated meshes, particles, ribbons and events.",
+  "dependencies": {
+    "com.unity.render-pipelines.universal": "17.6.0",
+    "com.unity.visualeffectgraph": "17.6.0",
+    "com.unity.modules.animation": "1.0.0",
+    "com.unity.modules.imageconversion": "1.0.0"
+  }
+}

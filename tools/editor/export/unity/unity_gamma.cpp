@@ -56,7 +56,7 @@ f64 Reference(const gfx::BlendDesc& blend, f64 s, f64 a, f64 d) {
     return std::clamp(s * Factor(blend.srcColor, s, a, d) + d * Factor(blend.dstColor, s, a, d), 0.0, 1.0);
 }
 
-/// What the `Wc3/Layer` shader and its linear blend make of it (spec §6.10).
+/// What the `EffectKit/Layer` shader and its linear blend make of it (spec §6.10).
 f64 Emulated(GxMatAlpha mode, f64 s, f64 a, f64 d, f64 b) {
     f64 l = 0;
     switch (mode) {

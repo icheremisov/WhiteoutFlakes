@@ -231,7 +231,9 @@ bool ExportUnityBatch(ViewerApp& app, const CliOptions& options) {
             continue;
         }
         app.ActivateDocument(tab);
-        const ExportOutcome outcome = app.Exports().ExportUnity(folders[k], options.convert.unity);
+        auto unity = options.convert.unity;
+        unity.batch = true;
+        const ExportOutcome outcome = app.Exports().ExportUnity(folders[k], unity);
         LogOutcome("Export Unity", outcome);
         ++(outcome.ok ? exported : failed);
     }

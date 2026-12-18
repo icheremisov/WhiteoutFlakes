@@ -34,7 +34,7 @@ struct UnityRibbon {
     std::string name, node;   // node — the name in `UnityNodeTable`
     /// The blend of material layer 0, as `GxAlphaName`: Opaque | AlphaKey | Blend | Add | Modulate | Modulate2X.
     std::string mode;
-    /// `Wc3Mode` of the Wc3Particle Shader Graph: 0 Blend (and Opaque), 1 Additive, 2 AlphaKey,
+    /// `FxMode` of the FxParticle Shader Graph: 0 Blend (and Opaque), 1 Additive, 2 AlphaKey,
     /// 3 Modulate, 4 Mod2X.
     i32 shaderMode = 0;
     i32 texture = -1;
@@ -69,7 +69,7 @@ f32 RibbonCapacityNeed(const UnityRibbon& ribbon, u32 peak);
 /// `Ribbon_<mode>_<tier>`.
 std::string RibbonTemplate(const UnityRibbon& ribbon);
 
-/// `ribbons` of the `.wc3fx`.
+/// `ribbons` of the `.effect.json`.
 ::whiteout::models::gltf::json::Value RibbonsJson(const std::vector<UnityRibbon>& ribbons);
 
 } // namespace whiteout::flakes::tools::unity_export

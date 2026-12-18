@@ -577,6 +577,8 @@ ToolOutcome RunDocSave(ToolContext& context) {
     const fs::path full = fs::weakly_canonical(fs::absolute(target, ec), ec);
     std::string ext = io::PathToUtf8(full.extension());
     std::transform(ext.begin(), ext.end(), ext.begin(), [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); });
+    if (ext == ".json" && io::PathToUtf8(full.stem().extension()) == ".effect")
+        ext = ".effect.json";
     // A print is of the model on screen, in Preview too.
     const bool print = ext == ".3mf" || ext == ".stl";
     edit::EditSession* session = print ? app.Edit().Session() : SessionOr(app, error);
@@ -586,9 +588,9 @@ ToolOutcome RunDocSave(ToolContext& context) {
         return Done(ErrorResult(error));
     const bool textures = context.args.boolOf("textures", true);
     if (ext != ".wem" && ext != ".mdx" && ext != ".mdl" && ext != ".m3" && ext != ".gltf" && ext != ".glb" &&
-        ext != ".fbx" && ext != ".obj" && ext != ".wc3fx" && !print)
+        ext != ".fbx" && ext != ".obj" && ext != ".effect.json" && !print)
         return Done(ErrorResult("'" + ext + "' is not a format doc_save writes: .wem, .mdx, .mdl, .m3, .gltf, .glb, "
-                                ".fbx, .obj, .wc3fx (a Unity package folder), .3mf or .stl."));
+                                ".fbx, .obj, .effect.json (a Unity package folder), .3mf or .stl."));
     // Each format's options as its dialog starts them, the call's over them;
     // a bad one refuses the save before anything is written.
     MdxExportOptions mdx;
@@ -624,7 +626,7 @@ ToolOutcome RunDocSave(ToolContext& context) {
         patched = Patched(app, context.args, fbx, error);
     else if (ext == ".obj")
         patched = Patched(app, context.args, obj, error);
-    else if (ext == ".wc3fx")
+    else if (ext == ".effect.json")
         patched = Patched(app, context.args, unity, error);
     else if (print) {
         // A preset fills the wall and the files, as the dialog's does; the
@@ -653,7 +655,8 @@ ToolOutcome RunDocSave(ToolContext& context) {
         outcome = app.Exports().ExportGltf(full, gltf);
     } else if (ext == ".fbx") {
         outcome = app.Exports().ExportFbx(full, fbx);
-    } else if (ext == ".wc3fx") {
+    } else if (ext == ".effect.json") {
+        unity.legacy = true;
         outcome = app.Exports().ExportUnity(full.parent_path(), unity);
     } else if (print) {
         outcome = app.Exports().ExportPrint(full, printing);

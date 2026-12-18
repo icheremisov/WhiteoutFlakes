@@ -159,10 +159,10 @@ std::vector<UnityEvent> BuildEvents(const io::MdxModelAdapter& adapter, const Un
                        "SPN id '" + e.id + "' is not in SpawnData.slk: the viewer spawns nothing, nor does Unity");
         else if (cfg.kind == Kind::SPL || cfg.kind == Kind::UBR || cfg.kind == Kind::FPT)
             report.Add("event", e.name, std::string(e.kind) + " " + e.id +
-                                            ": a signal only, Unity draws no splat (Wc3EffectPlayer.EventFired)");
+                                            ": a signal only, Unity draws no splat (EffectPlayer.EventFired)");
         else if (cfg.kind == Kind::SND)
             report.Add("event", e.name,
-                       "SND " + e.id + ": a signal only, Unity plays no sound (Wc3EffectPlayer.EventFired)");
+                       "SND " + e.id + ": a signal only, Unity plays no sound (EffectPlayer.EventFired)");
         out.push_back(std::move(e));
     }
     return out;

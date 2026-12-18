@@ -612,7 +612,7 @@ constexpr std::array kOptions = {
         "(textures beside it as PNG)",
         ROW_PATH(convert.fbxPath)},
     Option{"--export-unity", "", "s", Group::Conversion, "<dir>",
-        "write it as a Unity package (.fbx, .wc3fx, textures/) into the folder, and exit",
+        "write it as a Unity package (FBX, temporary .effect.json, shared Textures/) into the folder, and exit",
         ROW_PATH(convert.unityPath)},
     Option{"--export-unity-list", "", "s", Group::Conversion, "<file>",
         "with --export-unity: the models to export, one path per line (# comments; relative to the list); "
@@ -631,6 +631,9 @@ constexpr std::array kOptions = {
             }
             return Status{};
         }},
+    Option{"--unity-report", "", "", Group::Conversion, "",
+        "with --export-unity: also write <stem>_Report.txt for the root and its children",
+        ROW_FLAG(convert.unity.report)},
     Option{"--unity-reference", "", "", Group::Conversion, "",
         "with --export-unity: also write <stem>.reference.json (8 seeds), for each child package too",
         ROW_FLAG(convert.unity.reference)},

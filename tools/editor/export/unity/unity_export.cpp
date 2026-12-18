@@ -6,8 +6,8 @@
 #include "unity_materials.h"
 #include "unity_nodes.h"
 #include "unity_particle_sim.h"
-#include "unity_pe1.h"
-#include "unity_pe1_sim.h"
+#include "unity_model_emitters.h"
+#include "unity_model_emitters_sim.h"
 #include "unity_ribbon_sim.h"
 #include "unity_ribbons.h"
 #include "unity_report.h"
@@ -41,12 +41,94 @@ namespace wem = ::whiteout::models::wem;
 namespace fbx = ::whiteout::models::fbx;
 namespace json = ::whiteout::models::gltf::json;
 
-constexpr const char* kTextureFolder = "textures";
+// A private ancillary PNG chunk after IHDR. The importer can set the sampler on the
+// very first import, independent of the FBX import order. Other PNG readers skip it.
+void MarkSampler(std::vector<u8>& bytes, u8 wrap) {
+    std::array<u8, 14> chunk{0, 0, 0, 2, 'e', 'k', 'F', 'X', 1, wrap};
+    u32 crc = 0xffffffffu;
+    for (usize i = 4; i < 10; ++i) {
+        crc ^= chunk[i];
+        for (int bit = 0; bit < 8; ++bit)
+            crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0u);
+    }
+    for (int i = 0; i < 4; ++i)
+        chunk[10 + i] = static_cast<u8>((~crc) >> (24 - i * 8));
+    bytes.insert(bytes.begin() + 33, chunk.begin(), chunk.end());
+}
 
-/// The textures an earlier export's `.wc3fx` says it wrote, as folder-relative paths.
-std::vector<std::string> PreviousTextures(const std::filesystem::path& wc3fx) {
+// Only inspect same-size candidates. Byte equality includes the sampler and encoder
+// output. Never overwrite an existing texture, even if its original name is reused.
+struct SharedTextures {
+    std::filesystem::path folder;
+    std::string relative;
+    std::map<std::uintmax_t, std::vector<std::filesystem::path>> bySize;
+
+    void Open(const std::filesystem::path& root, bool batch) {
+        auto path = std::filesystem::absolute(root).lexically_normal();
+        if (path.filename().empty())
+            path = path.parent_path();
+        const bool inAssets = std::find(path.begin(), path.end(), "Assets") != path.end();
+        const bool sibling = batch || (inAssets && path.filename() != "Assets");
+        relative = sibling ? "../Textures/" : "Textures/";
+        folder = (sibling ? path.parent_path() : path) / "Textures";
+        std::error_code ec;
+        for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
+            if (entry.path().extension() != ".png" || entry.is_symlink(ec) || !entry.is_regular_file(ec))
+                continue;
+            const auto size = entry.file_size(ec);
+            if (!ec)
+                bySize[size].push_back(entry.path());
+        }
+        for (auto& [size, files] : bySize)
+            std::sort(files.begin(), files.end());
+    }
+
+    std::string Store(const std::string& name, std::vector<u8>& png, u8 wrap) {
+        if (png.size() < 33)
+            return {};
+        MarkSampler(png, wrap);
+        auto& files = bySize[png.size()];
+        std::vector<u8> existing;
+        for (const auto& file : files) {
+            existing.resize(png.size());
+            std::ifstream in(file, std::ios::binary);
+            if (in.read(reinterpret_cast<char*>(existing.data()), existing.size()) && existing == png)
+                return relative + io::PathToUtf8(file.filename());
+        }
+        const auto stem = io::PathToUtf8(io::FsPathFromUtf8(name).stem());
+        auto file = folder / io::FsPathFromUtf8(stem + ".png");
+        for (u32 i = 2; std::filesystem::exists(file) || std::filesystem::is_symlink(file); ++i)
+            file = folder / io::FsPathFromUtf8(stem + "_" + std::to_string(i) + ".png");
+        if (!WriteFileCreatingDirs(file, png))
+            return {};
+        files.push_back(file);
+        return relative + io::PathToUtf8(file.filename());
+    }
+};
+
+void RemapImages(fbx::File& file, const std::map<std::string, std::string>& paths) {
+    for (auto& section : file.nodes) {
+        if (section.name != "Objects")
+            continue;
+        for (auto& object : section.children) {
+            if (object.name != "Texture" && object.name != "Video")
+                continue;
+            for (auto& field : object.children) {
+                if ((field.name == "FileName" || field.name == "Filename" || field.name == "RelativeFilename") &&
+                    !field.properties.empty()) {
+                    auto& name = field.properties.front().text;
+                    if (auto it = paths.find(name); it != paths.end())
+                        name = it->second;
+                }
+            }
+        }
+    }
+}
+
+/// The textures an earlier export's `.effect.json` says it wrote, as folder-relative paths.
+std::vector<std::string> PreviousTextures(const std::filesystem::path& effectJson) {
     std::vector<std::string> files;
-    std::ifstream in(wc3fx, std::ios::binary);
+    std::ifstream in(effectJson, std::ios::binary);
     if (!in)
         return files;
     const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
@@ -63,7 +145,7 @@ std::vector<std::string> PreviousTextures(const std::filesystem::path& wc3fx) {
 /// The document the FBX is written from. The converter leaves out a section
 /// hidden at rest or drawn only by the game (team colour, glow, invisible),
 /// but each geoset is a layer renderer in Unity and needs its mesh: hidden
-/// sections show, and those materials are unbound. The `.wc3fx` reads the
+/// sections show, and those materials are unbound. The `.effect.json` reads the
 /// source model, so its layers keep the real state.
 wem::Document FbxDocument(const wem::Document& staged, wem::ProfileId profile) {
     wem::Document doc = staged;
@@ -87,12 +169,10 @@ wem::Document FbxDocument(const wem::Document& staged, wem::ProfileId profile) {
     return doc;
 }
 
-/// Only a bare `textures/<name>`: a hand-edited `.wc3fx` must not point the
-/// cleanup out of the folder.
-bool IsOwnTexture(const std::string& relative) {
-    const std::string prefix = std::string(kTextureFolder) + "/";
-    return relative.rfind(prefix, 0) == 0 && relative.find("..") == std::string::npos &&
-           relative.find('\\') == std::string::npos && relative.find('/', prefix.size()) == std::string::npos;
+// A manifest may be edited. Cleanup only owns plain sibling PNGs for this effect.
+bool IsOwnTexture(const std::string& relative, const std::string& prefix) {
+    return relative.starts_with(prefix) && relative.ends_with(".png") &&
+           relative.find_first_of("/\\") == std::string::npos && relative.find('\0') == std::string::npos;
 }
 
 bool WriteText(const std::filesystem::path& path, const std::string& text) {
@@ -234,30 +314,32 @@ json::Value GeosetsJson(const UnityNodeTable& table) {
 /// The packages one export writes besides the root's (R26).
 struct ChildChain {
     std::filesystem::path root;
+    SharedTextures shared;
+    std::string stem;
     /// Identity -> the key and the tree of a package written.
-    std::map<std::string, std::pair<std::string, Pe1Tree>> written;
+    std::map<std::string, std::pair<std::string, ModelEmitterTree>> written;
     /// Identity -> why it was not.
     std::map<std::string, std::string> failed;
     std::set<std::string> taken;
     /// The identities being written, outermost first.
     std::vector<std::string> stack;
-    std::vector<std::filesystem::path> folders;
+    std::vector<std::filesystem::path> manifests;
 };
 
 struct ChildRef {
     std::string path;
-    Pe1Tree tree;
+    ModelEmitterTree tree;
 };
 
 UnityExportResult ExportPackage(const ExportSubject& subject, const UnityExportOptions& options, ChildChain& chain,
-                                Pe1Tree& tree);
+                                ModelEmitterTree& tree);
 
 /// The package of the model @p source spawns, written the first time it is asked
 /// for; @p who names the spawner in the report. Empty when it is not written: not
 /// found, unparsable, failed, or an ancestor of this package (a cycle, cut here).
 std::optional<ChildRef> ChildPackage(const std::string& source, const std::string& who, const ExportSubject& parent,
                                      const UnityExportOptions& options, ChildChain& chain, UnityReport& report) {
-    const bool fromRoot = chain.stack.size() == 1;
+    constexpr auto suffix = ".effect.json";
     const std::string identity = ChildIdentity(source);
     if (std::find(chain.stack.begin(), chain.stack.end(), identity) != chain.stack.end()) {
         report.Add("child", who,
@@ -265,7 +347,7 @@ std::optional<ChildRef> ChildPackage(const std::string& source, const std::strin
         return std::nullopt;
     }
     if (const auto done = chain.written.find(identity); done != chain.written.end())
-        return ChildRef{RelativePackagePath(done->second.first, fromRoot), done->second.second};
+        return ChildRef{done->second.first + suffix, done->second.second};
     if (const auto failed = chain.failed.find(identity); failed != chain.failed.end()) {
         report.Add("child", who, "'" + source + "' " + failed->second + ": nothing spawns in Unity");
         return std::nullopt;
@@ -281,17 +363,17 @@ std::optional<ChildRef> ChildPackage(const std::string& source, const std::strin
         report.Add("child", who, "'" + source + "' " + error + ": nothing spawns in Unity");
         return std::nullopt;
     }
-    const std::string key = ChildKey(source, chain.taken);
+    const std::string key = chain.stem + "_Child_" + ChildKey(source, chain.taken);
     io::MdxModelAdapter adapter(std::move(*model), {}, parent.provider);
     ExportSubject child;
     child.source = &adapter;
     child.provider = parent.provider;
-    child.outPath = chain.root / kChildFolder / io::FsPathFromUtf8(key);
+    child.outPath = chain.root;
     child.modelName = key;
     // The clips picked are the root's; a child keeps all of its own.
     UnityExportOptions childOptions = options;
     childOptions.clips.clear();
-    Pe1Tree tree;
+    ModelEmitterTree tree;
     chain.stack.push_back(identity);
     const UnityExportResult made = ExportPackage(child, childOptions, chain, tree);
     chain.stack.pop_back();
@@ -301,38 +383,33 @@ std::optional<ChildRef> ChildPackage(const std::string& source, const std::strin
         return std::nullopt;
     }
     chain.written[identity] = {key, tree};
-    chain.folders.push_back(child.outPath);
-    return ChildRef{RelativePackagePath(key, fromRoot), tree};
+    chain.manifests.push_back(child.outPath / io::FsPathFromUtf8(key + suffix));
+    return ChildRef{key + suffix, tree};
 }
 
-/// Removes the child packages an earlier export wrote under @p root, so a model
-/// that no longer spawns one leaves none behind; nothing else is touched.
-void RemoveStaleChildren(const std::filesystem::path& root) {
-    const std::filesystem::path folder = root / kChildFolder;
+/// Retire unused child manifests after a successful export. Preserve Unity assets and their GUIDs.
+void RemoveStaleChildren(const ChildChain& chain) {
     std::error_code ec;
-    if (!std::filesystem::is_directory(folder, ec))
-        return;
-    std::vector<std::filesystem::path> stale;
-    for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
-        if (!entry.is_directory())
+    for (const auto& entry : std::filesystem::directory_iterator(chain.root, ec)) {
+        const auto& file = entry.path();
+        const std::string name = io::PathToUtf8(file.filename());
+        if (!name.starts_with(chain.stem + "_Child_") || !name.ends_with(".effect.json") ||
+            entry.is_symlink(ec) || !entry.is_regular_file(ec) ||
+            std::find(chain.manifests.begin(), chain.manifests.end(), file) != chain.manifests.end())
             continue;
-        const std::filesystem::path wc3fx = entry.path() / (entry.path().filename().string() + ".wc3fx");
-        std::ifstream in(wc3fx, std::ios::binary);
+        std::ifstream in(file, std::ios::binary);
         if (!in)
             continue;
         const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
         const json::ParseResult parsed = json::Parse(text);
-        if (parsed.ok() && parsed.value->stringOf("generator") == "WhiteoutFlakes")
-            stale.push_back(entry.path());
+        if (parsed.ok() && parsed.value->stringOf("generator") == "WhiteoutFlakes" &&
+            parsed.value->stringOf("parentEffect") == chain.stem)
+            std::filesystem::remove(file, ec);
     }
-    for (const auto& path : stale)
-        std::filesystem::remove_all(path, ec);
-    if (std::filesystem::is_empty(folder, ec))
-        std::filesystem::remove(folder, ec);
 }
 
 UnityExportResult ExportPackage(const ExportSubject& subject, const UnityExportOptions& options, ChildChain& chain,
-                                Pe1Tree& tree) {
+                                ModelEmitterTree& tree) {
     UnityExportResult result;
     result.folder = subject.outPath;
     const auto* adapter = dynamic_cast<const io::MdxModelAdapter*>(subject.source);
@@ -385,12 +462,23 @@ UnityExportResult ExportPackage(const ExportSubject& subject, const UnityExportO
         result.error = "the FBX conversion refused";
         return result;
     }
-    const wem::FbxExport exported = converted.take();
+    wem::FbxExport exported = converted.take();
+    const std::string imagePrefix = subject.modelName + "_Texture_";
+    std::map<std::string, std::string> imagePaths;
 
-    // Textures: the exporter's own earlier files are removed once the new
-    // `.wc3fx` is written, nothing else is.
-    const std::filesystem::path wc3fxPath = subject.outPath / io::FsPathFromUtf8(subject.modelName + ".wc3fx");
-    const std::vector<std::string> previousTextures = PreviousTextures(wc3fxPath);
+    const auto effectJsonPath = subject.outPath / io::FsPathFromUtf8(subject.modelName + ".effect.json");
+    // The Unity editor removes only marked transfers. Never turn a hand-authored
+    // manifest or an older persistent source into a disposable one on re-export.
+    if (!options.legacy && std::filesystem::exists(effectJsonPath)) {
+        std::ifstream in(effectJsonPath, std::ios::binary);
+        const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+        const auto old = json::Parse(text);
+        if (!old.ok() || old.value->stringOf("generator") != "WhiteoutFlakes" || !old.value->boolOf("temporary")) {
+            result.error = "preserving existing manifest: " + io::PathToUtf8(effectJsonPath);
+            return result;
+        }
+    }
+    const auto previousTextures = options.legacy ? PreviousTextures(effectJsonPath) : std::vector<std::string>{};
     const mdx::Model& source = adapter->SourceModel();
     const std::array<u8, 3> team = PlayerColor(options.teamColor);
     json::Value textures = json::Value::array();
@@ -399,7 +487,7 @@ UnityExportResult ExportPackage(const ExportSubject& subject, const UnityExportO
         return t < staged.document->textures.size() ? wem::Describe(staged.document->textures[t])
                                                     : "texture" + std::to_string(t);
     };
-    // One image to `textures/`: the source file, the team texture, or a report line.
+    // One image beside the model: the source file, the team texture, or a report line.
     const auto writeImage = [&](const wem::InterchangeImage& image) -> std::string {
         const u32 replaceable = image.texture < source.textures.size() ? source.textures[image.texture].replaceableId : 0;
         const std::string from = describe(image.texture);
@@ -408,7 +496,7 @@ UnityExportResult ExportPackage(const ExportSubject& subject, const UnityExportO
                        "replaceable " + std::to_string(replaceable) + ": not resolved; the importer substitutes a fallback");
             return {};
         }
-        const EncodedTexture png = replaceable == 0 ? EncodeInterchangeImage(staged, subject.provider, image)
+        EncodedTexture png = replaceable == 0 ? EncodeInterchangeImage(staged, subject.provider, image)
                                                     : TeamPng(replaceable, team);
         if (!png) {
             report.Add("texture", from,
@@ -416,11 +504,22 @@ UnityExportResult ExportPackage(const ExportSubject& subject, const UnityExportO
                            "; the importer substitutes a fallback");
             return {};
         }
-        const std::string relative = std::string(kTextureFolder) + "/" + image.name;
-        if (!WriteFileCreatingDirs(subject.outPath / io::FsPathFromUtf8(relative), png.bytes)) {
-            report.Add("texture", from, "could not write " + relative);
+        std::string relative;
+        if (options.legacy) {
+            relative = imagePrefix + image.name;
+            if (!WriteFileCreatingDirs(subject.outPath / io::FsPathFromUtf8(relative), png.bytes))
+                relative.clear();
+        } else {
+            const auto wrap = image.texture < source.textures.size()
+                ? static_cast<u32>(source.textures[image.texture].flags) & 3u : 0u;
+            const auto name = replaceable == 2 ? "TeamGlow.png" : replaceable == 1 ? "TeamColor.png" : image.name;
+            relative = chain.shared.Store(name, png.bytes, static_cast<u8>(wrap));
+        }
+        if (relative.empty()) {
+            report.Add("texture", from, "could not write " + image.name);
             return {};
         }
+        imagePaths[image.name] = relative;
         if (image.texture < textureBytes.size())
             textureBytes[image.texture] = std::max(textureBytes[image.texture], PngTexelBytes(png.bytes));
         return relative;
@@ -435,7 +534,7 @@ UnityExportResult ExportPackage(const ExportSubject& subject, const UnityExportO
         if (!relative.empty() && (image.channel == wem::ImageChannel::All || !pngOf.count(image.texture)))
             pngOf[image.texture] = relative;
     }
-    // Then every other texture of the model: the layers of the `.wc3fx` read
+    // Then every other texture of the model: the layers of the `.effect.json` read
     // them all, by the model's own index.
     std::set<u32> named;
     for (const wem::InterchangeImage& image : exported.images)
@@ -465,14 +564,8 @@ UnityExportResult ExportPackage(const ExportSubject& subject, const UnityExportO
         textures.push(std::move(entry));
     }
 
-    if (!WriteFileCreatingDirs(subject.outPath / io::FsPathFromUtf8(subject.modelName + ".fbx"),
-                               fbx::WriteBinary(exported.file))) {
-        result.error = "could not write the FBX";
-        return result;
-    }
-
     json::Value doc = json::Value::object();
-    doc.set("schemaVersion", json::Value::number(4));
+    doc.set("schemaVersion", json::Value::number(5));
     doc.set("generator", json::Value::string("WhiteoutFlakes"));
     doc.set("unitScale", json::Value::number(options.unitScale));
     // The FBX writer states V upward (`1 - v`, WhiteoutLib fbx_export.cpp:613).
@@ -495,22 +588,22 @@ UnityExportResult ExportPackage(const ExportSubject& subject, const UnityExportO
     std::vector<UnityEmitter> emitters = BuildEmitters(*adapter, nodeTable, space, report, options);
     const ReferenceSet reference = SimulateReference(*adapter, emitters, space, options.reference ? 8 : 1, options);
     AssignTiers(emitters, reference, report);
-    doc.set("emitters", EmittersJson(emitters));
+    doc.set("spriteEmitters", EmittersJson(emitters));
     ReportBudget(emitters, reference, textureBytes, report, doc);
     std::vector<UnityRibbon> ribbons = BuildRibbons(*adapter, nodeTable, space, report, options);
     const RibbonReferenceSet ribbonReference = SimulateRibbonReference(*adapter, ribbons, space, options);
     AssignRibbonTiers(ribbons, ribbonReference, report);
     doc.set("ribbons", RibbonsJson(ribbons));
     doc.set("ribbonBudget", RibbonBudget(ribbons, ribbonReference, report));
-    std::vector<UnityPe1> pe1 = BuildPe1(*adapter, nodeTable, space, report, options);
-    const Pe1ReferenceSet pe1Reference = SimulatePe1Reference(*adapter, pe1, space, options.reference ? 8 : 1, options);
+    std::vector<UnityModelEmitter> modelEmitters = BuildModelEmitters(*adapter, nodeTable, space, report, options);
+    const ModelEmitterReferenceSet modelEmitterReference = SimulateModelEmitterReference(*adapter, modelEmitters, space, options.reference ? 8 : 1, options);
     std::vector<UnityEvent> events = BuildEvents(*adapter, nodeTable, subject.provider, report, options);
-    std::vector<Pe1Tree> childTrees(pe1.size());
-    for (usize i = 0; i < pe1.size(); ++i) {
-        if (pe1[i].model.empty())
+    std::vector<ModelEmitterTree> childTrees(modelEmitters.size());
+    for (usize i = 0; i < modelEmitters.size(); ++i) {
+        if (modelEmitters[i].model.empty())
             continue;
-        if (const auto child = ChildPackage(pe1[i].model, "PE1 " + pe1[i].name, subject, options, chain, report)) {
-            pe1[i].child = child->path;
+        if (const auto child = ChildPackage(modelEmitters[i].model, "model emitter " + modelEmitters[i].name, subject, options, chain, report)) {
+            modelEmitters[i].child = child->path;
             childTrees[i] = child->tree;
         }
     }
@@ -518,19 +611,26 @@ UnityExportResult ExportPackage(const ExportSubject& subject, const UnityExportO
         if (!event.model.empty())
             if (const auto child = ChildPackage(event.model, "event " + event.name, subject, options, chain, report))
                 event.child = child->path;
-    doc.set("pe1", Pe1Json(pe1));
-    tree = ReportPe1Budget(pe1, pe1Reference, childTrees, report, doc);
+    doc.set("modelEmitters", ModelEmitterJson(modelEmitters));
+    tree = ReportModelEmitterBudget(modelEmitters, modelEmitterReference, childTrees, report, doc);
     doc.set("events", EventsJson(events));
     doc.set("cameras", CamerasJson(source, const_cast<io::MdxModelAdapter*>(adapter)->GetCameraPresets(), space, report));
-    json::Value lines = json::Value::array();
-    std::string reportText;
-    for (const std::string& line : report.Lines()) {
-        lines.push(json::Value::string(line));
-        reportText += line + "\n";
+    if (chain.stack.size() > 1)
+        doc.set("parentEffect", json::Value::string(chain.stem));
+    RemapImages(exported.file, imagePaths);
+    if (!options.legacy)
+        doc.set("temporary", json::Value::boolean(true));
+    if (!WriteFileCreatingDirs(subject.outPath / io::FsPathFromUtf8(subject.modelName + ".fbx"),
+                               fbx::WriteBinary(exported.file))) {
+        result.error = "could not write the FBX";
+        return result;
     }
-    doc.set("report", std::move(lines));
 
-    if (!WriteText(wc3fxPath, json::Write(doc)) || !WriteText(subject.outPath / "report.txt", reportText)) {
+    std::string reportText;
+    for (const std::string& line : report.Lines())
+        reportText += line + "\n";
+    const auto reportPath = subject.outPath / io::FsPathFromUtf8(subject.modelName + "_Report.txt");
+    if ((options.report || options.legacy) && !WriteText(reportPath, reportText)) {
         result.error = "could not write the package files";
         return result;
     }
@@ -539,20 +639,32 @@ UnityExportResult ExportPackage(const ExportSubject& subject, const UnityExportO
     if (options.reference) {
         json::Value referenceDoc = ReferenceJson(reference, emitters);
         referenceDoc.set("ribbons", RibbonReferenceJson(ribbonReference, ribbons));
-        referenceDoc.set("pe1", Pe1ReferenceJson(pe1Reference, pe1));
+        referenceDoc.set("modelEmitters", ModelEmitterReferenceJson(modelEmitterReference, modelEmitters));
         if (!WriteText(referencePath, json::Write(referenceDoc))) {
             result.error = "could not write the reference";
             return result;
         }
-    } else {
+    } else if (options.legacy) {
         std::error_code ec;
         std::filesystem::remove(referencePath, ec);
+    }
+    // Publish the complete transfer last. Unity ignores names ending in '~'.
+    const auto pending = subject.outPath / io::FsPathFromUtf8(subject.modelName + ".effect.json~");
+    std::error_code publishError;
+    if (!WriteText(pending, json::Write(doc))) {
+        result.error = "could not write " + io::PathToUtf8(pending);
+        return result;
+    }
+    std::filesystem::rename(pending, effectJsonPath, publishError);
+    if (publishError) {
+        result.error = "could not publish " + io::PathToUtf8(effectJsonPath) + ": " + publishError.message();
+        return result;
     }
     std::set<std::string> written;
     for (const auto& [texture, relative] : pngOf)
         written.insert(relative);
     for (const std::string& stale : previousTextures) {
-        if (!IsOwnTexture(stale) || written.count(stale))
+        if (!IsOwnTexture(stale, imagePrefix) || written.count(stale))
             continue;
         std::error_code ec;
         std::filesystem::remove(subject.outPath / io::FsPathFromUtf8(stale), ec);
@@ -567,11 +679,15 @@ UnityExportResult ExportPackage(const ExportSubject& subject, const UnityExportO
 UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityExportOptions& options) {
     ChildChain chain;
     chain.root = subject.outPath;
+    if (!options.legacy)
+        chain.shared.Open(subject.outPath, options.batch);
+    chain.stem = subject.modelName;
     chain.stack.push_back({});
-    RemoveStaleChildren(subject.outPath);
-    Pe1Tree tree;
+    ModelEmitterTree tree;
     UnityExportResult result = ExportPackage(subject, options, chain, tree);
-    result.children = std::move(chain.folders);
+    if (result.ok && options.legacy)
+        RemoveStaleChildren(chain);
+    result.children = std::move(chain.manifests);
     return result;
 }
 

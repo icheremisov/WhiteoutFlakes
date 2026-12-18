@@ -19,8 +19,8 @@
 #include "export/unity/unity_materials.h"
 #include "export/unity/unity_nodes.h"
 #include "export/unity/unity_particle_sim.h"
-#include "export/unity/unity_pe1.h"
-#include "export/unity/unity_pe1_sim.h"
+#include "export/unity/unity_model_emitters.h"
+#include "export/unity/unity_model_emitters_sim.h"
 #include "export/unity/unity_report.h"
 #include "export/unity/unity_ribbon_sim.h"
 #include "export/unity/unity_ribbons.h"
@@ -47,8 +47,8 @@
 #include "renderer/ribbon/ribbon_frame_state.h"
 #include "unity_curve_eval.h"
 #include "unity_export_fixtures.h"
-#include "unity_pe1_eval.h"
-#include "unity_pe2_eval.h"
+#include "unity_model_emitters_eval.h"
+#include "unity_sprite_emitters_eval.h"
 #include "unity_ribbon_eval.h"
 
 #include "whiteout/flakes/pose_request.h"
@@ -133,7 +133,9 @@ UnityExportResult Export(Exported& e, const fs::path& folder, const UnityExportO
     subject.provider = &e.provider;
     subject.outPath = folder;
     subject.modelName = "quad";
-    return ExportModelAsUnity(subject, options);
+    auto legacy = options;
+    legacy.legacy = true;
+    return ExportModelAsUnity(subject, legacy);
 }
 
 std::vector<std::string> PngsIn(const fs::path& folder) {
@@ -212,7 +214,71 @@ const json::Value* NodeNamed(const json::Value& nodes, const std::string& name) 
 
 } // namespace
 
-TEST_CASE("package has fbx, wc3fx, png and report", "[unity]") {
+TEST_CASE("default export writes temporary input and shares PNGs across effects", "[unity][transfer]") {
+    TempDir temp;
+    const auto root = temp.path / "Assets" / "Effects";
+    Exported e(uf::QuadEffect(2));
+    e.provider.files["Textures\\Quad.blp"] = uf::SolidPng();
+    e.provider.files["Textures\\Quad2.blp"] = uf::SolidPng();
+    ExportSubject subject;
+    subject.source = &e.adapter;
+    subject.provider = &e.provider;
+    subject.modelName = "quad";
+    fs::create_directories(root / "Textures");
+    std::ofstream(root / "Textures/Quad.png") << "unrelated";
+    for (auto folder : {"A", "B"}) {
+        subject.outPath = root / folder;
+        REQUIRE(ExportModelAsUnity(subject, {}).ok);
+        REQUIRE(fs::exists(subject.outPath / "quad.effect.json"));
+        CHECK_FALSE(fs::exists(subject.outPath / "quad.reference.json"));
+        CHECK_FALSE(fs::exists(subject.outPath / "quad_Report.txt"));
+        CHECK(PngsIn(subject.outPath).empty());
+        const auto file = ReadFbx(subject.outPath / "quad.fbx");
+        CHECK_FALSE(file.find("EffectKit"));
+        const auto source = ReadJson(subject.outPath / "quad.effect.json");
+        CHECK(source.boolOf("temporary"));
+        CHECK(source.stringOf("generator") == "WhiteoutFlakes");
+        const auto& textures = source.arrayOf("textures");
+        REQUIRE(textures.size() == 2);
+        CHECK(textures.at(0).stringOf("png") == "../Textures/Quad_2.png");
+        CHECK(textures.at(1).stringOf("png") == textures.at(0).stringOf("png"));
+    }
+    CHECK(ReadText(root / "Textures/Quad.png") == "unrelated");
+    CHECK(PngsIn(root / "Textures").size() == 2);
+    auto wrapped = uf::QuadEffect();
+    wrapped.textures[0].flags = static_cast<decltype(wrapped.textures[0].flags)>(
+        static_cast<u32>(wrapped.textures[0].flags) ^ 1u);
+    Exported other(std::move(wrapped));
+    subject.source = &other.adapter;
+    subject.outPath = root / "C";
+    REQUIRE(ExportModelAsUnity(subject, {}).ok);
+    CHECK(PngsIn(root / "Textures").size() == 3);
+}
+
+TEST_CASE("temporary child sources and diagnostics are independent", "[unity][transfer]") {
+    TempDir temp;
+    Exported e(uf::SpawnerEffect({"Effects\\B.mdx"}));
+    e.provider.files["Effects\\B.mdx"] = mdx::Writer().write(uf::QuadEffect());
+    ExportSubject subject;
+    subject.source = &e.adapter;
+    subject.provider = &e.provider;
+    subject.modelName = "quad";
+    subject.outPath = temp.path;
+    UnityExportOptions options;
+    options.report = true;
+    auto result = ExportModelAsUnity(subject, options);
+    REQUIRE(result.ok);
+    REQUIRE(result.children.size() == 1);
+    CHECK(result.children.front().filename() == "quad_Child_B.effect.json");
+    CHECK(fs::exists(temp.path / "quad_Child_B_Report.txt"));
+    CHECK_FALSE(fs::exists(temp.path / "quad_Child_B.reference.json"));
+    CHECK(ReadJson(temp.path / "quad_Child_B.effect.json").boolOf("temporary"));
+    const auto root = ReadJson(temp.path / "quad.effect.json");
+    CHECK(root.arrayOf("modelEmitters").at(0).stringOf("child") == "quad_Child_B.effect.json");
+    CHECK_FALSE(ReadFbx(temp.path / "quad.fbx").find("EffectKit"));
+}
+
+TEST_CASE("package has fbx, effectJson, png and report", "[unity]") {
     TempDir temp;
     Exported e(uf::QuadEffect());
     e.provider.files["Textures\\Quad.blp"] = uf::SolidPng();
@@ -222,19 +288,20 @@ TEST_CASE("package has fbx, wc3fx, png and report", "[unity]") {
     CHECK(result.folder == temp.path);
 
     REQUIRE(fs::exists(temp.path / "quad.fbx"));
-    REQUIRE(fs::exists(temp.path / "quad.wc3fx"));
-    REQUIRE(fs::exists(temp.path / "report.txt"));
-    CHECK(PngsIn(temp.path / "textures") == std::vector<std::string>{"Quad.png"});
+    REQUIRE(fs::exists(temp.path / "quad.effect.json"));
+    REQUIRE(fs::exists(temp.path / "quad_Report.txt"));
+    CHECK(PngsIn(temp.path) == std::vector<std::string>{"quad_Texture_Quad.png"});
 
-    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
-    CHECK(doc.u32Of("schemaVersion") == 4);
+    const json::Value doc = ReadJson(temp.path / "quad.effect.json");
+    CHECK(doc.u32Of("schemaVersion") == 5);
     CHECK(doc.stringOf("generator") == "WhiteoutFlakes");
     CHECK(doc.f32Of("unitScale") == Approx(1.0 / 128.0));
     for (const char* key :
-         {"textures", "nodes", "geosets", "layers", "emitters", "sequences", "globalSequences", "cameras", "report"})
+         {"textures", "nodes", "geosets", "layers", "spriteEmitters", "modelEmitters",
+          "sequences", "globalSequences", "cameras"})
         CHECK(doc.arrayOf(key).isArray());
 
-    // Bind pose only: the animation lives in the .wc3fx.
+    // Bind pose only: the animation lives in the .effect.json.
     const fbx::File file = ReadFbx(temp.path / "quad.fbx");
     const fbx::Node* objects = file.find("Objects");
     REQUIRE(objects != nullptr);
@@ -252,15 +319,15 @@ TEST_CASE("re-export removes stale textures it wrote", "[unity]") {
         two.provider.files["Textures\\Quad.blp"] = uf::SolidPng();
         two.provider.files["Textures\\Quad2.blp"] = uf::SolidPng();
         REQUIRE(Export(two, temp.path).ok);
-        CHECK(PngsIn(temp.path / "textures") == std::vector<std::string>{"Quad.png", "Quad2.png"});
+        CHECK(PngsIn(temp.path) == std::vector<std::string>{"quad_Texture_Quad.png", "quad_Texture_Quad2.png"});
     }
-    std::ofstream(temp.path / "textures" / "keep.txt") << "mine";
+    std::ofstream(temp.path / "keep.txt") << "mine";
     Exported one(uf::QuadEffect(1));
     one.provider.files["Textures\\Quad.blp"] = uf::SolidPng();
     REQUIRE(Export(one, temp.path).ok);
 
-    CHECK(PngsIn(temp.path / "textures") == std::vector<std::string>{"Quad.png"});
-    CHECK(fs::exists(temp.path / "textures" / "keep.txt"));
+    CHECK(PngsIn(temp.path) == std::vector<std::string>{"quad_Texture_Quad.png"});
+    CHECK(fs::exists(temp.path / "keep.txt"));
 }
 
 TEST_CASE("a failed re-export keeps the textures of the last good one", "[unity]") {
@@ -272,7 +339,7 @@ TEST_CASE("a failed re-export keeps the textures of the last good one", "[unity]
     fs::create_directory(temp.path / "quad.fbx");
     Exported second(uf::QuadEffect(1));
     CHECK_FALSE(Export(second, temp.path).ok);
-    CHECK(PngsIn(temp.path / "textures") == std::vector<std::string>{"Quad.png"});
+    CHECK(PngsIn(temp.path) == std::vector<std::string>{"quad_Texture_Quad.png"});
 }
 
 TEST_CASE("missing texture is reported, not fatal", "[unity]") {
@@ -287,13 +354,10 @@ TEST_CASE("missing texture is reported, not fatal", "[unity]") {
                            [](const std::string& line) { return line.find("Textures\\Quad.blp") != std::string::npos; });
     };
     CHECK(mentions(result.report));
-    const std::string text = ReadText(temp.path / "report.txt");
+    const std::string text = ReadText(temp.path / "quad_Report.txt");
     CHECK(text.find("Textures\\Quad.blp") != std::string::npos);
-    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
-    std::vector<std::string> lines;
-    for (usize i = 0; i < doc.arrayOf("report").size(); ++i)
-        lines.push_back(doc.arrayOf("report").at(i).asString());
-    CHECK(mentions(lines));
+    const json::Value doc = ReadJson(temp.path / "quad.effect.json");
+    CHECK(doc.find("report") == nullptr);
 }
 
 TEST_CASE("fbx uv orientation is recorded", "[unity]") {
@@ -308,7 +372,7 @@ TEST_CASE("fbx uv orientation is recorded", "[unity]") {
     const bool flipped = Has(v, 0.75) && Has(v, 1.0) && !Has(v, 0.25);
     const bool kept = Has(v, 0.25) && Has(v, 0.0) && !Has(v, 0.75);
     REQUIRE((flipped || kept));
-    CHECK(ReadJson(temp.path / "quad.wc3fx").boolOf("uvFlipV") == flipped);
+    CHECK(ReadJson(temp.path / "quad.effect.json").boolOf("uvFlipV") == flipped);
     CHECK(flipped);
 }
 
@@ -328,15 +392,15 @@ TEST_CASE("animated tracks stay out of the fbx", "[unity]") {
     }
 }
 
-TEST_CASE("report no longer lists PE2 or PE1 as unexported", "[unity]") {
+TEST_CASE("report no longer lists sprite or model emitter as unexported", "[unity]") {
     TempDir temp;
     mdx::Model model = uf::QuadEffectWithEmitters();
-    mdx::ParticleEmitter pe1;
-    pe1.node.name = "Spit";
-    pe1.node.objectId = 3;
-    pe1.node.parentId = 0;
-    pe1.node.type = mdx::Node::NodeType::ParticleEmitter;
-    model.particleEmitters.push_back(pe1);
+    mdx::ParticleEmitter modelEmitter;
+    modelEmitter.node.name = "Spit";
+    modelEmitter.node.objectId = 3;
+    modelEmitter.node.parentId = 0;
+    modelEmitter.node.type = mdx::Node::NodeType::ParticleEmitter;
+    model.particleEmitters.push_back(modelEmitter);
     model.pivotPoints.push_back(Vector3f{0, 0, 0});
     Exported e(std::move(model));
     e.provider.files["Textures\\Quad.blp"] = uf::SolidPng();
@@ -345,20 +409,20 @@ TEST_CASE("report no longer lists PE2 or PE1 as unexported", "[unity]") {
     const auto has = [&](const std::string& line) {
         return std::find(result.report.begin(), result.report.end(), line) != result.report.end();
     };
-    CHECK_FALSE(has("node PE2 Sparks: not exported in stage 1"));
+    CHECK_FALSE(has("node sprite Sparks: not exported in stage 1"));
     CHECK_FALSE(has("node ribbon Trail: not exported in stage 1"));
-    CHECK_FALSE(has("node PE1 Spit: not exported in stage 1"));
+    CHECK_FALSE(has("node model emitter Spit: not exported in stage 1"));
     // Spit names no spawn model: the viewer registers no emitter for it.
-    CHECK(has("PE1 Spit: no spawn model: the viewer spawns nothing, nor does Unity"));
-    CHECK(ReadText(temp.path / "report.txt").find("PE1 Spit: no spawn model") != std::string::npos);
-    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
-    REQUIRE(doc.arrayOf("emitters").size() == 1);
-    CHECK(doc.arrayOf("emitters").at(0).stringOf("name") == "Sparks");
+    CHECK(has("model emitter Spit: no spawn model: the viewer spawns nothing, nor does Unity"));
+    CHECK(ReadText(temp.path / "quad_Report.txt").find("model emitter Spit: no spawn model") != std::string::npos);
+    const json::Value doc = ReadJson(temp.path / "quad.effect.json");
+    REQUIRE(doc.arrayOf("spriteEmitters").size() == 1);
+    CHECK(doc.arrayOf("spriteEmitters").at(0).stringOf("name") == "Sparks");
     REQUIRE(doc.arrayOf("ribbons").size() == 1);
     CHECK(doc.arrayOf("ribbons").at(0).stringOf("name") == "Trail");
-    REQUIRE(doc.arrayOf("pe1").size() == 1);
-    CHECK(doc.arrayOf("pe1").at(0).stringOf("name") == "Spit");
-    CHECK(doc.arrayOf("pe1").at(0).stringOf("model").empty());
+    REQUIRE(doc.arrayOf("modelEmitters").size() == 1);
+    CHECK(doc.arrayOf("modelEmitters").at(0).stringOf("name") == "Spit");
+    CHECK(doc.arrayOf("modelEmitters").at(0).stringOf("model").empty());
 }
 
 namespace {
@@ -590,7 +654,7 @@ Exported ExportedModel(mdx::Model model, const fs::path& folder) {
 TEST_CASE("bind pose matches the hierarchy", "[unity]") {
     TempDir temp;
     Exported e = ExportedModel(uf::HierarchyEffect(), temp.path);
-    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value doc = ReadJson(temp.path / "quad.effect.json");
     const json::Value& nodes = doc.arrayOf("nodes");
     REQUIRE(nodes.size() == 7);
 
@@ -661,7 +725,7 @@ TEST_CASE("duplicate and slash node names stay addressable", "[unity]") {
     model.attachments[0].node.name = "quad_effect"; // the model's own root
     model.bones[3].node.name = "geoset_0";          // the mesh
     ExportedModel(std::move(model), temp.path);
-    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value doc = ReadJson(temp.path / "quad.effect.json");
     const json::Value& nodes = doc.arrayOf("nodes");
     const auto models = FbxModels(ReadFbx(temp.path / "quad.fbx"));
 
@@ -688,7 +752,7 @@ TEST_CASE("duplicate and slash node names stay addressable", "[unity]") {
 TEST_CASE("geoset mesh names exist in the fbx", "[unity]") {
     TempDir temp;
     ExportedModel(uf::HierarchyEffect(), temp.path);
-    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value doc = ReadJson(temp.path / "quad.effect.json");
     const json::Value& geosets = doc.arrayOf("geosets");
     REQUIRE(geosets.size() == 1);
     const auto models = FbxModels(ReadFbx(temp.path / "quad.fbx"));
@@ -734,7 +798,7 @@ TEST_CASE("geosets drawn only at runtime keep their fbx mesh", "[unity]") {
 
     TempDir temp;
     ExportedModel(std::move(model), temp.path);
-    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value doc = ReadJson(temp.path / "quad.effect.json");
     const json::Value& geosets = doc.arrayOf("geosets");
     REQUIRE(geosets.size() == 4);
     const auto models = FbxModels(ReadFbx(temp.path / "quad.fbx"));
@@ -744,7 +808,7 @@ TEST_CASE("geosets drawn only at runtime keep their fbx mesh", "[unity]") {
         CHECK(std::any_of(models.begin(), models.end(),
                           [&](const auto& m) { return m.first == mesh && m.second == "Mesh"; }));
     }
-    const std::string report = ReadText(temp.path / "report.txt");
+    const std::string report = ReadText(temp.path / "quad_Report.txt");
     CHECK(report.find("skipped") == std::string::npos);
     CHECK(report.find("section") == std::string::npos);
     const std::string note = "hidden at rest / drawn only by team colour";
@@ -761,7 +825,7 @@ TEST_CASE("modulate layers report their gamma error, mod2x asks for hdr", "[unit
         m.materials[0].layers[0].filterMode = mode;
         TempDir temp;
         ExportedModel(std::move(m), temp.path);
-        const std::string report = ReadText(temp.path / "report.txt");
+        const std::string report = ReadText(temp.path / "quad_Report.txt");
         CHECK(report.find("gamma blend emulated") != std::string::npos);
         const bool hdr = report.find("needs an HDR colour target (values > 1)") != std::string::npos;
         CHECK(hdr == (mode == mdx::Layer::FilterMode::Modulate2x));
@@ -783,7 +847,7 @@ TEST_CASE("billboard flags are carried", "[unity]") {
     model.bones.push_back(both);
     model.pivotPoints.push_back(Vector3f{1, 1, 1});
     ExportedModel(std::move(model), temp.path);
-    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value doc = ReadJson(temp.path / "quad.effect.json");
     const json::Value& nodes = doc.arrayOf("nodes");
     const json::Value* glow = NodeNamed(nodes, "Glow");
     const json::Value* spin = NodeNamed(nodes, "Spin");
@@ -801,7 +865,7 @@ TEST_CASE("billboard flags are carried", "[unity]") {
 TEST_CASE("every billboard branch is carried", "[unity]") {
     TempDir temp;
     ExportedModel(uf::BillboardEffect(), temp.path);
-    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value doc = ReadJson(temp.path / "quad.effect.json");
     const json::Value& nodes = doc.arrayOf("nodes");
     const std::pair<const char*, const char*> modes[] = {{"Base", "none"}, {"Glow", "full"},   {"BarX", "lockX"},
                                                          {"BarXTip", "none"}, {"BarY", "lockY"}, {"Anchor", "none"},
@@ -1127,7 +1191,7 @@ const char* const kProps[10] = {"localPosition.x", "localPosition.y", "localPosi
                                 "localRotation.y", "localRotation.z", "localRotation.w", "localScale.x",
                                 "localScale.y",    "localScale.z"};
 
-/// One clip of the `.wc3fx`: its curves by node and property (index in kProps).
+/// One clip of the `.effect.json`: its curves by node and property (index in kProps).
 struct ClipCurves {
     std::map<std::pair<u32, int>, UnityCurve> curves;
     const UnityCurve* Find(u32 node, int prop) const {
@@ -1234,7 +1298,7 @@ f64 Norm(const Mat3d& L) {
 TEST_CASE("node world transforms match the hierarchy", "[unity]") {
     TempDir temp;
     Exported e = ExportedModel(uf::AnimatedEffect(), temp.path);
-    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value doc = ReadJson(temp.path / "quad.effect.json");
     const json::Value& nodes = doc.arrayOf("nodes");
     const mdx::Model& model = e.adapter.SourceModel();
     REQUIRE(nodes.size() == 10);
@@ -1343,7 +1407,7 @@ TEST_CASE("a resampled jump holds between the milliseconds", "[unity]") {
     // Birth. Between the samples either side Unity must hold, not swing past both.
     TempDir temp;
     ExportedModel(uf::AnimatedEffect(), temp.path);
-    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value doc = ReadJson(temp.path / "quad.effect.json");
     const ClipCurves birth = ReadClip(doc.arrayOf("sequences").at(0));
     const f32 before = 0.099f, after = 0.100f;
     std::mt19937 rng(7);
@@ -1414,7 +1478,7 @@ TEST_CASE("zero-length sequences bake to a constant clip", "[unity]") {
     mdx::Track<Vector3f>& scale = model.bones[2].node.scalingTracks; // Hand
     scale.globalSequenceId = 1;
     ExportedModel(std::move(model), temp.path);
-    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value doc = ReadJson(temp.path / "quad.effect.json");
     const auto check = [](const json::Value& clip) {
         INFO(clip.stringOf("name"));
         CHECK(clip.numberOf("length") == Approx(1.0 / 60.0).epsilon(0).margin(1e-7));
@@ -1437,7 +1501,7 @@ TEST_CASE("zero-length sequences bake to a constant clip", "[unity]") {
 TEST_CASE("sequence metadata", "[unity]") {
     TempDir temp;
     ExportedModel(uf::AnimatedEffect(), temp.path);
-    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value doc = ReadJson(temp.path / "quad.effect.json");
     const json::Value& sequences = doc.arrayOf("sequences");
     REQUIRE(sequences.size() == 2);
     const json::Value& birth = sequences.at(0);
@@ -1482,11 +1546,12 @@ TEST_CASE("clip picks drop and rename sequences", "[unity]") {
     subject.outPath = temp.path;
     subject.modelName = "quad";
     UnityExportOptions options;
+    options.legacy = true;
     options.clips = {{0, false, {}}, {1, true, "Idle"}};
     const UnityExportResult result = ExportModelAsUnity(subject, options);
     INFO(result.error);
     REQUIRE(result.ok);
-    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value doc = ReadJson(temp.path / "quad.effect.json");
     const json::Value& sequences = doc.arrayOf("sequences");
     REQUIRE(sequences.size() == 1);
     CHECK(sequences.at(0).stringOf("name") == "Idle");
@@ -1562,7 +1627,7 @@ json::Value LayeredExport(const fs::path& folder) {
     const UnityExportResult result = Export(e, folder);
     INFO(result.error);
     REQUIRE(result.ok);
-    return ReadJson(folder / "quad.wc3fx");
+    return ReadJson(folder / "quad.effect.json");
 }
 
 } // namespace
@@ -1774,7 +1839,7 @@ TEST_CASE("layer textures pair with the written files", "[unity]") {
         CHECK(fs::exists(temp.path / io::FsPathFromUtf8(png)));
         CHECK(layers.at(j).numberOf("replaceable") == textures.at(static_cast<usize>(t)).numberOf("replaceable"));
     }
-    CHECK(textures.at(1).stringOf("png") == "textures/Quad2.png");
+    CHECK(textures.at(1).stringOf("png") == "quad_Texture_Quad2.png");
     CHECK(LayerAt(layers, 0, 0, 1).second->numberOf("texture") == 1);
     // Every texture the flipbook can show, its static one included, sorted.
     const json::Value& ids = LayerAt(layers, 0, 0, 6).second->arrayOf("textureIds");
@@ -1859,7 +1924,7 @@ std::string FbxFileOfMesh(const fbx::File& file, const std::string& mesh) {
 
 } // namespace
 
-TEST_CASE("fbx images and the wc3fx textures name the same files", "[unity]") {
+TEST_CASE("fbx images and the effectJson textures name the same files", "[unity]") {
     // Two `fire.blp` from different folders; the FBX meets the second first.
     mdx::Model model = uf::QuadEffect(2);
     model.textures[0].fileName = "A\\fire.blp";
@@ -1881,7 +1946,7 @@ TEST_CASE("fbx images and the wc3fx textures name the same files", "[unity]") {
     const UnityExportResult result = Export(e, temp.path);
     INFO(result.error);
     REQUIRE(result.ok);
-    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value doc = ReadJson(temp.path / "quad.effect.json");
     const json::Value& textures = doc.arrayOf("textures");
     const json::Value& geosets = doc.arrayOf("geosets");
     REQUIRE(textures.size() == 2);
@@ -1891,8 +1956,8 @@ TEST_CASE("fbx images and the wc3fx textures name the same files", "[unity]") {
         INFO("geoset " << g);
         const u32 t = model.materials[model.geosets[g].materialId].layers[0].textureId;
         const std::string fbxName = FbxFileOfMesh(file, geosets.at(g).stringOf("mesh"));
-        CHECK(textures.at(t).stringOf("png") == std::string("textures/") + fbxName);
-        CHECK(FirstPixel(temp.path / "textures" / io::FsPathFromUtf8(fbxName)) == colours[t]);
+        CHECK(textures.at(t).stringOf("png") == fbxName);
+        CHECK(FirstPixel(temp.path / io::FsPathFromUtf8(fbxName)) == colours[t]);
     }
 }
 
@@ -1990,7 +2055,7 @@ TEST_CASE("an unresolved replaceable texture is reported without a png", "[unity
     const UnityExportResult result = Export(e, temp.path);
     INFO(result.error);
     REQUIRE(result.ok);
-    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value doc = ReadJson(temp.path / "quad.effect.json");
     REQUIRE(doc.arrayOf("textures").size() == 1);
     const json::Value& texture = doc.arrayOf("textures").at(0);
     CHECK(texture.numberOf("replaceable") == 11);
@@ -2037,7 +2102,7 @@ TEST_CASE("camera is exported in unity space", "[unity]") {
     INFO(result.error);
     REQUIRE(result.ok);
 
-    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value doc = ReadJson(temp.path / "quad.effect.json");
     const json::Value& cameras = doc.arrayOf("cameras");
     REQUIRE(cameras.size() == 2);
     const UnitySpace space{UnityExportOptions{}.unitScale};
@@ -2069,9 +2134,9 @@ TEST_CASE("camera is exported in unity space", "[unity]") {
 
 // ----------------------------------------------------------------------------
 // The Unity testbed's fixtures. Hidden: it writes real files into
-// $WC3FX_FIXTURE_DIR and skips when that is unset. Per model one folder holding
+// $EFFECT_FIXTURE_DIR and skips when that is unset. Per model one folder holding
 //   <name>.mdx, Textures\*.blp  the model and its textures, for the viewer;
-//   <name>.fbx/.wc3fx, textures/*.png, report.txt  the export;
+//   <name>.fbx/.effect.json, <name>_Texture_*.png, <name>_Report.txt  the export;
 //   expected.json  the renderer's own numbers for the Unity tests to meet.
 // The viewer opens the folder as it is: the BLPs sit where the MDX names them.
 // The export reads the same texture through a memory provider (as a PNG), as
@@ -2107,9 +2172,9 @@ bool IsBillboard(const json::Value& node) {
 
 /// The goldens of one exported model. Times are seconds into the sequence;
 /// global sequences run on the same clock (`globalTimeMs` = time into the sequence).
-json::Value ExpectedJson(const mdx::Model& model, const json::Value& wc3fx, f32 unitScale) {
+json::Value ExpectedJson(const mdx::Model& model, const json::Value& effectJson, f32 unitScale) {
     const UnitySpace space{unitScale};
-    const json::Value& nodes = wc3fx.arrayOf("nodes");
+    const json::Value& nodes = effectJson.arrayOf("nodes");
     io::MdxHierarchy hierarchy;
     hierarchy.Build(model);
 
@@ -2283,9 +2348,23 @@ json::Value ExpectedJson(const mdx::Model& model, const json::Value& wc3fx, f32 
 } // namespace
 
 TEST_CASE("unity fixtures are written", "[.fixtures]") {
-    const char* dir = std::getenv("WC3FX_FIXTURE_DIR");
+    const char* dir = std::getenv("EFFECT_FIXTURE_DIR");
     if (dir == nullptr || *dir == '\0')
-        SKIP("WC3FX_FIXTURE_DIR is not set");
+        SKIP("EFFECT_FIXTURE_DIR is not set");
+
+    // A pair of current default exports alongside the editable legacy fixtures below.
+    Exported sample(uf::SpriteBlendEffect());
+    sample.provider.files["Textures\\Quad.blp"] = uf::SolidPng();
+    for (const auto* name : {"First", "Second"}) {
+        ExportSubject subject;
+        subject.source = &sample.adapter;
+        subject.provider = &sample.provider;
+        subject.modelName = name;
+        subject.outPath = io::FsPathFromUtf8(dir) / "Transfer~" / name;
+        UnityExportOptions options;
+        options.batch = true;
+        REQUIRE(ExportModelAsUnity(subject, options).ok);
+    }
 
     struct Fixture {
         const char* name;
@@ -2300,20 +2379,20 @@ TEST_CASE("unity fixtures are written", "[.fixtures]") {
     fixtures.push_back({"AnimatedEffect", uf::AnimatedEffect()});
     fixtures.push_back({"LayeredEffect", uf::LayeredEffect()});
     fixtures.push_back({"CompareEffect", uf::CompareEffect()});
-    fixtures.push_back({"Pe2BlendEffect", uf::Pe2BlendEffect()});
-    fixtures.push_back({"Pe2AnimatedEffect", uf::Pe2AnimatedEffect()});
-    fixtures.push_back({"Pe2SquirtEffect", uf::Pe2SquirtEffect()});
-    fixtures.push_back({"Pe2GlobalVisibilityEffect", uf::Pe2GlobalVisibilityEffect()});
-    fixtures.push_back({"Pe2PixelEffect", uf::Pe2PixelEffect()});
-    fixtures.push_back({"Pe2SingleEffect", uf::Pe2SingleEffect()});
-    fixtures.push_back({"Pe2OrientEffect", uf::Pe2OrientEffect()});
-    fixtures.push_back({"Pe2CompareEffect", uf::Pe2CompareEffect()});
+    fixtures.push_back({"SpriteBlendEffect", uf::SpriteBlendEffect()});
+    fixtures.push_back({"SpriteAnimatedEffect", uf::SpriteAnimatedEffect()});
+    fixtures.push_back({"SpriteSquirtEffect", uf::SpriteSquirtEffect()});
+    fixtures.push_back({"SpriteGlobalVisibilityEffect", uf::SpriteGlobalVisibilityEffect()});
+    fixtures.push_back({"SpritePixelEffect", uf::SpritePixelEffect()});
+    fixtures.push_back({"SpriteSingleEffect", uf::SpriteSingleEffect()});
+    fixtures.push_back({"SpriteOrientEffect", uf::SpriteOrientEffect()});
+    fixtures.push_back({"SpriteCompareEffect", uf::SpriteCompareEffect()});
     fixtures.push_back({"RibbonEffect", uf::RibbonEffect()});
 
-    // Stage 4: PE1 children, events with an SPN model, a tree past the depth cap, a tree past the instance cap.
+    // Stage 4: model emitter children, events with an SPN model, a tree past the depth cap, a tree past the instance cap.
     mdx::Writer childWriter;
     {
-        Fixture f{"Pe1Effect", uf::Pe1Effect(), {}};
+        Fixture f{"ModelEmitterEffect", uf::ModelEmitterEffect(), {}};
         f.files["Effects\\Child.mdx"] = childWriter.write(uf::QuadEffect());
         f.files["Effects\\Drop.mdl"] = childWriter.write(uf::QuadEffect(), mdx::MDLXFormat::MDL);
         fixtures.push_back(std::move(f));
@@ -2330,7 +2409,7 @@ TEST_CASE("unity fixtures are written", "[.fixtures]") {
     }
     {
         // Root -> L1 -> L2 -> L3 -> L4: the L3 instances sit at depth 3 and spawn no L4.
-        Fixture f{"Pe1DeepEffect", uf::SpawnerEffect({"Deep\\L1.mdx"}), {}};
+        Fixture f{"ModelEmitterDeepEffect", uf::SpawnerEffect({"Deep\\L1.mdx"}), {}};
         f.files["Deep\\L1.mdx"] = childWriter.write(uf::SpawnerEffect({"Deep\\L2.mdx"}));
         f.files["Deep\\L2.mdx"] = childWriter.write(uf::SpawnerEffect({"Deep\\L3.mdx"}));
         f.files["Deep\\L3.mdx"] = childWriter.write(uf::SpawnerEffect({"Deep\\L4.mdx"}));
@@ -2339,7 +2418,7 @@ TEST_CASE("unity fixtures are written", "[.fixtures]") {
     }
     {
         // 400 a second for 0.9 s: about 360 alive, past the cap of 256 instances.
-        Fixture f{"Pe1CapEffect", uf::SpawnerEffect({"Cap\\Leaf.mdx"}), {}};
+        Fixture f{"ModelEmitterCapEffect", uf::SpawnerEffect({"Cap\\Leaf.mdx"}), {}};
         f.model.particleEmitters[0].emissionRate = 400.0f;
         f.files["Cap\\Leaf.mdx"] = childWriter.write(uf::QuadEffect());
         fixtures.push_back(std::move(f));
@@ -2405,12 +2484,13 @@ TEST_CASE("unity fixtures are written", "[.fixtures]") {
         subject.modelName = fixture.name;
         UnityExportOptions options;
         options.reference = true;
+        options.legacy = true;
         const UnityExportResult result = ExportModelAsUnity(subject, options);
         INFO(result.error);
         REQUIRE(result.ok);
 
-        const json::Value wc3fx = ReadJson(folder / (std::string(fixture.name) + ".wc3fx"));
-        const std::string expected = json::Write(ExpectedJson(fixture.model, wc3fx, options.unitScale));
+        const json::Value effectJson = ReadJson(folder / (std::string(fixture.name) + ".effect.json"));
+        const std::string expected = json::Write(ExpectedJson(fixture.model, effectJson, options.unitScale));
         std::ofstream out(folder / "expected.json", std::ios::binary);
         out << expected;
         REQUIRE(out.good());
@@ -2469,7 +2549,7 @@ TEST_CASE("cine cameras keep the adapter's vertical fov", "[unity]") {
     REQUIRE(presets[1].fovVertical > 0.0f);
     REQUIRE(presets[0].fovVertical == 0.0f);
     REQUIRE(Export(e, temp.path).ok);
-    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value doc = ReadJson(temp.path / "quad.effect.json");
     const json::Value& cameras = doc.arrayOf("cameras");
     REQUIRE(cameras.size() == 2);
     CHECK(cameras.at(0).find("fovVertical") == nullptr);
@@ -2483,7 +2563,7 @@ TEST_CASE("cine cameras keep the adapter's vertical fov", "[unity]") {
     Exported f(std::move(none));
     TempDir other;
     REQUIRE(Export(f, other.path).ok);
-    CHECK(ReadJson(other.path / "quad.wc3fx").arrayOf("cameras").at(0).find("fovVertical") == nullptr);
+    CHECK(ReadJson(other.path / "quad.effect.json").arrayOf("cameras").at(0).find("fovVertical") == nullptr);
 }
 
 TEST_CASE("cli exports a unity package", "[unity]") {
@@ -2508,7 +2588,7 @@ TEST_CASE("cli exports a unity package", "[unity]") {
     const UnityExportResult result = ExportModelAsUnity(subject, convert.unity);
     INFO(result.error);
     REQUIRE(result.ok);
-    CHECK(fs::exists(convert.unityPath / "quad.wc3fx"));
+    CHECK(ReadJson(convert.unityPath / "quad.effect.json").boolOf("temporary"));
     CHECK(fs::exists(convert.unityPath / "quad.fbx"));
 }
 
@@ -2521,7 +2601,7 @@ Vector3f Vec3Of(const json::Value& a) {
     return {a.at(0).asF32(), a.at(1).asF32(), a.at(2).asF32()};
 }
 
-/// The static half of a `.wc3fx` emitter, back into the struct the HLSL mirror reads.
+/// The static half of a `.effect.json` emitter, back into the struct the HLSL mirror reads.
 UnityEmitter EmitterFromJson(const json::Value& e) {
     UnityEmitter out;
     out.name = e.stringOf("name");
@@ -2553,21 +2633,21 @@ UnityEmitter EmitterFromJson(const json::Value& e) {
     return out;
 }
 
-/// Emitter @p i of the PE2 fixture @p model exported, and the desc the renderer builds for it.
-struct Pe2Export {
+/// Emitter @p i of the sprite fixture @p model exported, and the desc the renderer builds for it.
+struct SpriteExport {
     json::Value doc;
     std::vector<std::shared_ptr<const particle::EmitterDesc>> descs;
     std::vector<std::string> report;
 };
 
-Pe2Export ExportPe2(const mdx::Model& model, const fs::path& folder, const UnityExportOptions& options = {}) {
+SpriteExport ExportSprite(const mdx::Model& model, const fs::path& folder, const UnityExportOptions& options = {}) {
     Exported e(model);
     e.provider.files["Textures\\Quad.blp"] = uf::SolidPng();
     const UnityExportResult result = Export(e, folder, options);
     INFO(result.error);
     REQUIRE(result.ok);
-    Pe2Export out;
-    out.doc = ReadJson(folder / "quad.wc3fx");
+    SpriteExport out;
+    out.doc = ReadJson(folder / "quad.effect.json");
     for (const ParticleEmitterConfig& cfg : e.adapter.GetParticleConfigs())
         out.descs.push_back(particle::DescFromWc3Config(cfg));
     out.report = result.report;
@@ -2585,7 +2665,7 @@ std::vector<f32> Ages(f32 midTime) {
     return u;
 }
 
-/// The parameter curve @p prop of clip @p clip of a `.wc3fx` emitter, if written.
+/// The parameter curve @p prop of clip @p clip of a `.effect.json` emitter, if written.
 std::optional<UnityCurve> ParamCurve(const json::Value& clip, const char* prop) {
     const json::Value* keys = clip.find(prop);
     if (keys == nullptr)
@@ -2595,12 +2675,12 @@ std::optional<UnityCurve> ParamCurve(const json::Value& clip, const char* prop) 
 
 } // namespace
 
-TEST_CASE("pe2 blend maps through DescFromWc3Config", "[unity]") {
+TEST_CASE("sprite blend maps through DescFromWc3Config", "[unity]") {
     TempDir temp;
-    const mdx::Model model = uf::Pe2BlendEffect();
-    const Pe2Export x = ExportPe2(model, temp.path);
-    CHECK(x.doc.u32Of("schemaVersion") == 4);
-    const json::Value& emitters = x.doc.arrayOf("emitters");
+    const mdx::Model model = uf::SpriteBlendEffect();
+    const SpriteExport x = ExportSprite(model, temp.path);
+    CHECK(x.doc.u32Of("schemaVersion") == 5);
+    const json::Value& emitters = x.doc.arrayOf("spriteEmitters");
     REQUIRE(emitters.size() == 5);
     const char* const names[5] = {"Blend", "Additive", "Modulate", "Mod2X", "AlphaKey"};
     const auto nameOf = [](particle::FilterMode mode) -> std::string {
@@ -2640,12 +2720,12 @@ TEST_CASE("pe2 blend maps through DescFromWc3Config", "[unity]") {
         CHECK(e.f32Of("tailLength") == desc.tailLength);
         CHECK(e.u32Of("tier") == 128);
         CHECK(e.stringOf("template") ==
-              std::string("PE2_") + names[i] + (desc.modelSpace ? "_Local_" : "_World_") + "128");
+              std::string("Sprite_") + names[i] + (desc.modelSpace ? "_Local_" : "_World_") + "128");
     }
     CHECK(emitters.at(1).boolOf("tailOn"));
     CHECK_FALSE(emitters.at(1).boolOf("headOn"));
     CHECK(emitters.at(3).boolOf("lineEmitter"));
-    CHECK(emitters.at(4).stringOf("template") == "PE2_AlphaKey_Local_128");
+    CHECK(emitters.at(4).stringOf("template") == "Sprite_AlphaKey_Local_128");
 }
 
 namespace {
@@ -2653,9 +2733,9 @@ namespace {
 /// The exported lifetime colour, alpha and size of every emitter of @p model against ParticleCurve.
 void CheckLifetimes(const mdx::Model& model) {
     TempDir temp;
-    const Pe2Export x = ExportPe2(model, temp.path);
+    const SpriteExport x = ExportSprite(model, temp.path);
     const f32 unitScale = UnityExportOptions{}.unitScale;
-    const json::Value& emitters = x.doc.arrayOf("emitters");
+    const json::Value& emitters = x.doc.arrayOf("spriteEmitters");
     for (usize i = 0; i < emitters.size(); ++i) {
         const UnityEmitter e = EmitterFromJson(emitters.at(i));
         const particle::LifetimeCurves& curves = x.descs[i]->curves;
@@ -2665,13 +2745,13 @@ void CheckLifetimes(const mdx::Model& model) {
             const Vector3f rgb = curves.color.Evaluate(u);
             const particle::ImVector want =
                 particle::ImVector::FromUnitFloat(rgb.x, rgb.y, rgb.z, curves.alpha.Evaluate(u));
-            const Vector4f c = uf::Pe2Lifetime(e, u);
+            const Vector4f c = uf::SpriteLifetime(e, u);
             const particle::ImVector got = particle::ImVector::FromUnitFloat(c.x, c.y, c.z, c.w);
             const auto off = [](u8 a, u8 b) { return std::abs(static_cast<int>(a) - static_cast<int>(b)) > 1; };
             if (off(got.r, want.r) || off(got.g, want.g) || off(got.b, want.b) || off(got.a, want.a))
                 ++colourMisses;
             const f32 size = curves.size.Evaluate(u).x * 2.0f * unitScale;
-            if (std::abs(uf::Pe2Size(e, u) - size) > 1e-5f)
+            if (std::abs(uf::SpriteSize(e, u) - size) > 1e-5f)
                 ++sizeMisses;
         }
         CHECK(colourMisses == 0);
@@ -2682,26 +2762,26 @@ void CheckLifetimes(const mdx::Model& model) {
 /// The exported head and tail cells of every emitter of @p model against CellAnimTrack.
 void CheckCells(const mdx::Model& model) {
     TempDir temp;
-    const Pe2Export x = ExportPe2(model, temp.path);
-    const json::Value& emitters = x.doc.arrayOf("emitters");
+    const SpriteExport x = ExportSprite(model, temp.path);
+    const json::Value& emitters = x.doc.arrayOf("spriteEmitters");
     for (usize i = 0; i < emitters.size(); ++i) {
         const UnityEmitter e = EmitterFromJson(emitters.at(i));
         const particle::LifetimeCurves& curves = x.descs[i]->curves;
         INFO(e.name << " midTime " << e.midTime);
         usize misses = 0;
         for (const f32 u : Ages(e.midTime)) {
-            if (uf::Pe2Cell(e.headLife, e.headDecay, e.midTime, u) != curves.headCells.Evaluate(u))
+            if (uf::SpriteCell(e.headLife, e.headDecay, e.midTime, u) != curves.headCells.Evaluate(u))
                 ++misses;
-            if (uf::Pe2Cell(e.tailLife, e.tailDecay, e.midTime, u) != curves.tailCells.Evaluate(u))
+            if (uf::SpriteCell(e.tailLife, e.tailDecay, e.midTime, u) != curves.tailCells.Evaluate(u))
                 ++misses;
         }
         CHECK(misses == 0);
     }
 }
 
-/// Pe2BlendEffect with a middle-key time before 0 and past 1, which MDX allows.
+/// SpriteBlendEffect with a middle-key time before 0 and past 1, which MDX allows.
 mdx::Model MidTimeOutOfRange() {
-    mdx::Model model = uf::Pe2BlendEffect();
+    mdx::Model model = uf::SpriteBlendEffect();
     model.particleEmitters2[0].time = -0.25f;
     model.particleEmitters2[1].time = 1.5f;
     return model;
@@ -2709,39 +2789,39 @@ mdx::Model MidTimeOutOfRange() {
 
 } // namespace
 
-TEST_CASE("pe2 lifetime curves match ParticleCurve", "[unity]") {
-    CheckLifetimes(uf::Pe2BlendEffect());
+TEST_CASE("sprite lifetime curves match ParticleCurve", "[unity]") {
+    CheckLifetimes(uf::SpriteBlendEffect());
 }
 
-TEST_CASE("pe2 lifetime curves match ParticleCurve with midTime outside [0, 1]", "[unity]") {
+TEST_CASE("sprite lifetime curves match ParticleCurve with midTime outside [0, 1]", "[unity]") {
     CheckLifetimes(MidTimeOutOfRange());
 }
 
-TEST_CASE("pe2 cells match CellAnimTrack with midTime outside [0, 1]", "[unity]") {
+TEST_CASE("sprite cells match CellAnimTrack with midTime outside [0, 1]", "[unity]") {
     CheckCells(MidTimeOutOfRange());
 }
 
-TEST_CASE("pe2 cells match CellAnimTrack", "[unity]") {
+TEST_CASE("sprite cells match CellAnimTrack", "[unity]") {
     TempDir temp;
-    const Pe2Export x = ExportPe2(uf::Pe2BlendEffect(), temp.path);
-    const json::Value& emitters = x.doc.arrayOf("emitters");
+    const SpriteExport x = ExportSprite(uf::SpriteBlendEffect(), temp.path);
+    const json::Value& emitters = x.doc.arrayOf("spriteEmitters");
     // Repeat 1 and 3, ascending and descending (end < start).
     const UnityEmitter key = EmitterFromJson(emitters.at(4));
     CHECK(key.headLife.x == 3.0f);
     CHECK(key.headLife.y == 0.0f);
     CHECK(key.headLife.z == 3.0f);
     CHECK(key.headDecay.z == 3.0f);
-    CheckCells(uf::Pe2BlendEffect());
+    CheckCells(uf::SpriteBlendEffect());
 }
 
-TEST_CASE("pe2 param curves match Evaluate", "[unity]") {
+TEST_CASE("sprite param curves match Evaluate", "[unity]") {
     TempDir temp;
-    const mdx::Model model = uf::Pe2AnimatedEffect();
-    const Pe2Export x = ExportPe2(model, temp.path);
+    const mdx::Model model = uf::SpriteAnimatedEffect();
+    const SpriteExport x = ExportSprite(model, temp.path);
     const f32 unitScale = UnityExportOptions{}.unitScale;
-    const json::Value& emitters = x.doc.arrayOf("emitters");
+    const json::Value& emitters = x.doc.arrayOf("spriteEmitters");
     REQUIRE(emitters.size() == 2);
-    io::MdxModelAdapter adapter{uf::Pe2AnimatedEffect()};
+    io::MdxModelAdapter adapter{uf::SpriteAnimatedEffect()};
     using State = renderer::model::FrameState::ParticleFrameState;
     struct Param {
         const char* prop;
@@ -2812,11 +2892,11 @@ TEST_CASE("pe2 param curves match Evaluate", "[unity]") {
 
 TEST_CASE("visibility includes the bone-ancestor gate", "[unity]") {
     TempDir temp;
-    const mdx::Model model = uf::Pe2AnimatedEffect();
-    const Pe2Export x = ExportPe2(model, temp.path);
+    const mdx::Model model = uf::SpriteAnimatedEffect();
+    const SpriteExport x = ExportSprite(model, temp.path);
     // Drift has no visibility track: only geoset 0's alpha, through bone Gate, hides it.
     REQUIRE_FALSE(model.particleEmitters2[1].visibilityTracks.isUsed);
-    const json::Value& stand = x.doc.arrayOf("emitters").at(1).arrayOf("sequences").at(1);
+    const json::Value& stand = x.doc.arrayOf("spriteEmitters").at(1).arrayOf("sequences").at(1);
     const std::optional<UnityCurve> visible = ParamCurve(stand, "visible");
     REQUIRE(visible.has_value());
     const SeqWindow w{333, 1333};
@@ -2825,13 +2905,13 @@ TEST_CASE("visibility includes the bone-ancestor gate", "[unity]") {
         CHECK(uf::EvalUnityCurve(*visible, ClipTime(w, ms)) == want);
 }
 
-TEST_CASE("pe2 local transform is Pre2Frame", "[unity]") {
+TEST_CASE("sprite local transform is Pre2Frame", "[unity]") {
     TempDir temp;
-    const mdx::Model model = uf::Pe2AnimatedEffect();
-    const Pe2Export x = ExportPe2(model, temp.path);
+    const mdx::Model model = uf::SpriteAnimatedEffect();
+    const SpriteExport x = ExportSprite(model, temp.path);
     const UnitySpace space{UnityExportOptions{}.unitScale};
-    io::MdxModelAdapter adapter{uf::Pe2AnimatedEffect()};
-    const json::Value& emitters = x.doc.arrayOf("emitters");
+    io::MdxModelAdapter adapter{uf::SpriteAnimatedEffect()};
+    const json::Value& emitters = x.doc.arrayOf("spriteEmitters");
     const auto fromUnity = [&](const Vector3f& u) {
         return Vector3f{u.z / space.unitScale, -u.x / space.unitScale, u.y / space.unitScale};
     };
@@ -2868,11 +2948,11 @@ TEST_CASE("pe2 local transform is Pre2Frame", "[unity]") {
     CHECK(misses == 0);
 }
 
-TEST_CASE("pe2 squirt rate holds each key", "[unity]") {
+TEST_CASE("sprite squirt rate holds each key", "[unity]") {
     TempDir temp;
-    const mdx::Model model = uf::Pe2SquirtEffect();
-    const Pe2Export x = ExportPe2(model, temp.path);
-    const json::Value& e = x.doc.arrayOf("emitters").at(0);
+    const mdx::Model model = uf::SpriteSquirtEffect();
+    const SpriteExport x = ExportSprite(model, temp.path);
+    const json::Value& e = x.doc.arrayOf("spriteEmitters").at(0);
     CHECK(e.boolOf("squirt"));
     const std::optional<UnityCurve> rate = ParamCurve(e.arrayOf("sequences").at(1), "rate");
     REQUIRE(rate.has_value());
@@ -2881,7 +2961,7 @@ TEST_CASE("pe2 squirt rate holds each key", "[unity]") {
     CHECK(uf::EvalUnityCurve(*rate, ClipTime(w, 600)) == 12.0f);
     CHECK(uf::EvalUnityCurve(*rate, ClipTime(w, 700)) == 0.0f);
     CHECK(uf::EvalUnityCurve(*rate, ClipTime(w, 1200)) == 8.0f);
-    io::MdxModelAdapter adapter{uf::Pe2SquirtEffect()};
+    io::MdxModelAdapter adapter{uf::SpriteSquirtEffect()};
     std::vector<i32> times;
     for (i32 ms = w.startMs; ms <= w.endMs; ++ms)
         times.push_back(ms);
@@ -2894,7 +2974,7 @@ TEST_CASE("pe2 squirt rate holds each key", "[unity]") {
 }
 
 TEST_CASE("squirt bursts over the viewer's pool are reported", "[unity]") {
-    const auto poolLines = [](const Pe2Export& x) {
+    const auto poolLines = [](const SpriteExport& x) {
         std::vector<std::string> lines;
         for (const std::string& line : x.report)
             if (line.find("particle pool") != std::string::npos)
@@ -2904,24 +2984,24 @@ TEST_CASE("squirt bursts over the viewer's pool are reported", "[unity]") {
     // Stand bursts 12, 8, then 12 again while the first lives (1.2 s): 32 alive, the pool
     // at rate 12 holds 16.
     TempDir capped;
-    CHECK(poolLines(ExportPe2(uf::Pe2SquirtEffect(), capped.path)) ==
+    CHECK(poolLines(ExportSprite(uf::SpriteSquirtEffect(), capped.path)) ==
           std::vector<std::string>{"emitter Burst: squirt bursts keep 32 alive, over the viewer's "
                                    "particle pool of 16: Unity emits every "
                                    "burst in full"});
 
     // One burst of 12 a loop, each gone (0.9 s) before the next: the pool holds 12.
     using I = mdx::InterpolationType;
-    mdx::Model single = uf::Pe2SquirtEffect();
+    mdx::Model single = uf::SpriteSquirtEffect();
     single.particleEmitters2[0].emissionRateTracks =
         uf::FixtureTrack<f32>(I::Linear, {333, 500, 700}, {0, 12, 0});
     single.particleEmitters2[0].lifespan = 0.9f;
     TempDir uncapped;
-    CHECK(poolLines(ExportPe2(single, uncapped.path)).empty());
+    CHECK(poolLines(ExportSprite(single, uncapped.path)).empty());
 }
 
 TEST_CASE("unsorted blend emitters are reported as sorted in Unity", "[unity]") {
     TempDir temp;
-    const Pe2Export x = ExportPe2(uf::Pe2BlendEffect(), temp.path);
+    const SpriteExport x = ExportSprite(uf::SpriteBlendEffect(), temp.path);
     std::vector<std::string> lines;
     for (const std::string& line : x.report)
         if (line.rfind("emitter ", 0) == 0 && line.find("gamma") == std::string::npos)
@@ -2929,7 +3009,7 @@ TEST_CASE("unsorted blend emitters are reported as sorted in Unity", "[unity]") 
     // Blend is the one unsorted Blend emitter; Mod2X is sorted, the rest are not Blend.
     CHECK(lines == std::vector<std::string>{"emitter Blend: sorted by distance in Unity, unsorted in Warcraft III"});
     TempDir other;
-    const Pe2Export animated = ExportPe2(uf::Pe2AnimatedEffect(), other.path);
+    const SpriteExport animated = ExportSprite(uf::SpriteAnimatedEffect(), other.path);
     for (const std::string& line : animated.report)
         CHECK((line.rfind("emitter ", 0) != 0 || line.find(": gamma blend") != std::string::npos));
 }
@@ -2965,19 +3045,19 @@ TEST_CASE("capacity tier holds the live particles", "[unity]") {
     burst.modelSpace = true;
     burst.blend = "Additive";
     burst.tier = CapacityTier(CapacityNeed(burst, 0));
-    CHECK(EmitterTemplate(burst) == "PE2_Additive_Local_2048");
+    CHECK(EmitterTemplate(burst) == "Sprite_Additive_Local_2048");
 }
 
 TEST_CASE("visibility on a global sequence runs on its clock", "[unity]") {
     TempDir temp;
-    const mdx::Model model = uf::Pe2GlobalVisibilityEffect();
+    const mdx::Model model = uf::SpriteGlobalVisibilityEffect();
     // Stand starts at 333: on the clip clock the global sequences would start mid-loop.
     REQUIRE(model.sequences[1].intervalStart % model.globalSequences[0] != 0);
     REQUIRE(model.sequences[1].intervalStart % model.globalSequences[1] != 0);
-    const Pe2Export x = ExportPe2(model, temp.path);
-    const json::Value& emitters = x.doc.arrayOf("emitters");
+    const SpriteExport x = ExportSprite(model, temp.path);
+    const json::Value& emitters = x.doc.arrayOf("spriteEmitters");
     REQUIRE(emitters.size() == 3);
-    io::MdxModelAdapter adapter{uf::Pe2GlobalVisibilityEffect()};
+    io::MdxModelAdapter adapter{uf::SpriteGlobalVisibilityEffect()};
     // Blink's visibility track is on global sequence 0; Flicker's gate is on 1.
     const std::pair<usize, u32> onGlobal[] = {{0, 0}, {1, 1}};
     for (const auto& [i, k] : onGlobal) {
@@ -3065,7 +3145,7 @@ std::vector<std::string> LinesStartingWith(const std::vector<std::string>& repor
 
 TEST_CASE("reference alive count equals a hand-driven Emitter2", "[unity]") {
     // As the viewer: the clock moves first, so step k evaluates (k+1)/60 s and is labelled so.
-    for (const mdx::Model& source : {uf::Pe2BlendEffect(), uf::Pe2AnimatedEffect()}) {
+    for (const mdx::Model& source : {uf::SpriteBlendEffect(), uf::SpriteAnimatedEffect()}) {
         io::MdxModelAdapter adapter{source};
         std::vector<UnityEmitter> emitters;
         const ReferenceSet ref = SimulateOne(adapter, emitters);
@@ -3117,14 +3197,14 @@ TEST_CASE("reference alive count equals a hand-driven Emitter2", "[unity]") {
                 peaks[i] = std::max(peaks[i], peak);
             }
         }
-        // Some clip lets every emitter emit (Pe2AnimatedEffect's Spray emits nothing in Birth).
+        // Some clip lets every emitter emit (SpriteAnimatedEffect's Spray emits nothing in Birth).
         for (const u32 peak : peaks)
             CHECK(peak > 0);
     }
 }
 
 TEST_CASE("reference squirt times follow the rate track", "[unity]") {
-    io::MdxModelAdapter adapter{uf::Pe2SquirtEffect()};
+    io::MdxModelAdapter adapter{uf::SpriteSquirtEffect()};
     std::vector<UnityEmitter> emitters;
     const ReferenceSet ref = SimulateOne(adapter, emitters);
     const mdx::Model& model = adapter.SourceModel();
@@ -3164,10 +3244,10 @@ TEST_CASE("reference squirt times follow the rate track", "[unity]") {
 }
 
 TEST_CASE("tier covers the peak", "[unity]") {
-    for (const mdx::Model& model : {uf::Pe2BlendEffect(), uf::Pe2AnimatedEffect(), uf::Pe2SquirtEffect()}) {
+    for (const mdx::Model& model : {uf::SpriteBlendEffect(), uf::SpriteAnimatedEffect(), uf::SpriteSquirtEffect()}) {
         TempDir temp;
-        const Pe2Export x = ExportPe2(model, temp.path);
-        const json::Value& emitters = x.doc.arrayOf("emitters");
+        const SpriteExport x = ExportSprite(model, temp.path);
+        const json::Value& emitters = x.doc.arrayOf("spriteEmitters");
         const json::Value* budget = x.doc.find("budget");
         REQUIRE(budget != nullptr);
         const json::Value& peaks = budget->arrayOf("emitters");
@@ -3200,12 +3280,12 @@ TEST_CASE("tier covers the peak", "[unity]") {
     CHECK(report.Lines().empty());
 }
 
-TEST_CASE("pe2 compare fixture holds what the frame comparison needs", "[unity]") {
+TEST_CASE("sprite compare fixture holds what the frame comparison needs", "[unity]") {
     TempDir temp;
-    const mdx::Model model = uf::Pe2CompareEffect();
-    const Pe2Export x = ExportPe2(model, temp.path);
+    const mdx::Model model = uf::SpriteCompareEffect();
+    const SpriteExport x = ExportSprite(model, temp.path);
     REQUIRE(x.doc.arrayOf("cameras").size() == 1);
-    const json::Value& emitters = x.doc.arrayOf("emitters");
+    const json::Value& emitters = x.doc.arrayOf("spriteEmitters");
     REQUIRE(emitters.size() == 2);
     const json::Value& smoke = emitters.at(0);
     const json::Value& glow = emitters.at(1);
@@ -3231,10 +3311,10 @@ TEST_CASE("pe2 compare fixture holds what the frame comparison needs", "[unity]"
 
 TEST_CASE("capacity above the top tier warns and clamps", "[unity]") {
     TempDir temp;
-    const Pe2Export x = ExportPe2(uf::Pe2FloodEffect(), temp.path);
-    const json::Value& e = x.doc.arrayOf("emitters").at(0);
+    const SpriteExport x = ExportSprite(uf::SpriteFloodEffect(), temp.path);
+    const json::Value& e = x.doc.arrayOf("spriteEmitters").at(0);
     CHECK(e.u32Of("tier") == 8192);
-    CHECK(e.stringOf("template") == "PE2_Blend_World_8192");
+    CHECK(e.stringOf("template") == "Sprite_Blend_World_8192");
     std::vector<std::string> lines;
     for (const std::string& line : LinesStartingWith(x.report, "emitter Flood: "))
         if (line.find("tier") != std::string::npos)
@@ -3243,10 +3323,45 @@ TEST_CASE("capacity above the top tier warns and clamps", "[unity]") {
     CHECK(lines[0].find("above the largest tier (8192)") != std::string::npos);
 }
 
+TEST_CASE("shared sprite buffers use simultaneous peaks and split incompatible or oversized groups", "[unity]") {
+    std::vector<UnityEmitter> sources(8);
+    for (auto& e : sources) {
+        e.texture = 0;
+        e.lifeSpan = 1.0f;
+        e.blend = "Additive";
+    }
+    sources[1].texture = 1;
+    sources[2].headOn = false;
+    sources[2].tailOn = true;
+    sources[5].priorityPlane = 1;
+    const std::vector<u32> peak = {18, 6, 30, 30, 18, 2, 7100, 7100};
+    ReferenceSet ref;
+    ref.peak = peak;
+    auto& clip = ref.sequences.emplace_back();
+    for (u32 n : peak)
+        clip.emitters.emplace_back().aliveSeedZero = {n, 0};
+    clip.emitters[2].aliveSeedZero = {0, 30};
+    ref.totalPeak = 14274;
+    UnityReport report;
+    json::Value doc = json::Value::object();
+    ReportBudget(sources, ref, {}, report, doc);
+    const auto& budget = *doc.find("budget");
+    const auto& groups = budget.arrayOf("groups");
+    REQUIRE(groups.size() == 5);
+    const auto& shared = groups.at(0);
+    CHECK(shared.arrayOf("sources").size() == 4);
+    CHECK(shared.u32Of("peak") == 66);
+    CHECK(shared.u32Of("capacity") == 128);
+    CHECK(shared.u32Of("outputs") == 2);
+    CHECK(budget.u32Of("outputs") == 6);
+    CHECK(groups.at(3).arrayOf("sources").size() == 1);
+    CHECK(groups.at(4).arrayOf("sources").size() == 1);
+}
+
 TEST_CASE("budget lines and thresholds", "[unity]") {
-    // Pe2BlendEffect: five systems, head + tail counted apart (Modulate draws both).
+    // SpriteBlendEffect: five systems, head + tail counted apart (Modulate draws both).
     TempDir temp;
-    const Pe2Export x = ExportPe2(uf::Pe2BlendEffect(), temp.path);
+    const SpriteExport x = ExportSprite(uf::SpriteBlendEffect(), temp.path);
     const json::Value* budget = x.doc.find("budget");
     REQUIRE(budget != nullptr);
     CHECK(budget->u32Of("systems") == 5);
@@ -3275,7 +3390,7 @@ TEST_CASE("budget lines and thresholds", "[unity]") {
 
     // Above 1000 particles.
     TempDir flood;
-    const Pe2Export many = ExportPe2(uf::Pe2FloodEffect(), flood.path);
+    const SpriteExport many = ExportSprite(uf::SpriteFloodEffect(), flood.path);
     const std::vector<std::string> warned = LinesStartingWith(many.report, "budget particles: ");
     REQUIRE(warned.size() == 1);
     const u32 floodPeak = many.doc.find("budget")->u32Of("peak");
@@ -3283,13 +3398,14 @@ TEST_CASE("budget lines and thresholds", "[unity]") {
     CHECK(warned[0] == "budget particles: peak " + std::to_string(floodPeak) + " above 1000");
 
     // Above 8 systems.
-    mdx::Model nine = uf::Pe2BlendEffect();
+    mdx::Model nine = uf::SpriteBlendEffect();
     for (u32 i = 0; i < 4; ++i) {
-        nine.particleEmitters2.push_back(uf::FixturePe2(("Extra" + std::to_string(i)).c_str(), 6 + i, 0));
+        nine.particleEmitters2.push_back(uf::FixtureSprite(("Extra" + std::to_string(i)).c_str(), 6 + i, 0));
+        nine.particleEmitters2.back().priorityPlane = 100 + i;
         nine.pivotPoints.push_back(Vector3f{0, 5.0f * static_cast<f32>(i), 20.0f});
     }
     TempDir systems;
-    const Pe2Export wide = ExportPe2(nine, systems.path);
+    const SpriteExport wide = ExportSprite(nine, systems.path);
     CHECK(LinesStartingWith(wide.report, "budget systems: ") ==
           std::vector<std::string>{"budget systems: 9 above 8"});
     CHECK(wide.doc.find("budget")->arrayOf("warnings").size() == 1);
@@ -3297,7 +3413,7 @@ TEST_CASE("budget lines and thresholds", "[unity]") {
 
 TEST_CASE("reference file only with the flag", "[unity]") {
     TempDir temp;
-    Exported e(uf::Pe2SquirtEffect());
+    Exported e(uf::SpriteSquirtEffect());
     e.provider.files["Textures\\Quad.blp"] = uf::SolidPng();
     REQUIRE(Export(e, temp.path).ok);
     CHECK_FALSE(fs::exists(temp.path / "quad.reference.json"));
@@ -3347,16 +3463,16 @@ TEST_CASE("reference file only with the flag", "[unity]") {
 
 TEST_CASE("tiers and budget do not depend on the reference flag", "[unity]") {
     // Seed 0 alone sizes them; the eight seeds of the flag only feed reference.json.
-    for (const mdx::Model& model : {uf::Pe2BlendEffect(), uf::Pe2AnimatedEffect(), uf::Pe2SquirtEffect(),
-                                    uf::Pe2GlobalVisibilityEffect(), uf::Pe2FloodEffect()}) {
+    for (const mdx::Model& model : {uf::SpriteBlendEffect(), uf::SpriteAnimatedEffect(), uf::SpriteSquirtEffect(),
+                                    uf::SpriteGlobalVisibilityEffect(), uf::SpriteFloodEffect()}) {
         TempDir plain, flagged;
         UnityExportOptions options;
         options.reference = true;
-        const Pe2Export a = ExportPe2(model, plain.path);
-        const Pe2Export b = ExportPe2(model, flagged.path, options);
+        const SpriteExport a = ExportSprite(model, plain.path);
+        const SpriteExport b = ExportSprite(model, flagged.path, options);
         REQUIRE(fs::exists(flagged.path / "quad.reference.json"));
-        const json::Value& ea = a.doc.arrayOf("emitters");
-        const json::Value& eb = b.doc.arrayOf("emitters");
+        const json::Value& ea = a.doc.arrayOf("spriteEmitters");
+        const json::Value& eb = b.doc.arrayOf("spriteEmitters");
         REQUIRE(ea.size() == eb.size());
         for (usize i = 0; i < ea.size(); ++i) {
             INFO(ea.at(i).stringOf("name"));
@@ -3370,7 +3486,7 @@ TEST_CASE("tiers and budget do not depend on the reference flag", "[unity]") {
             CHECK(ba.arrayOf("emitters").at(i).u32Of("peak") == bb.arrayOf("emitters").at(i).u32Of("peak"));
         CHECK(LinesStartingWith(a.report, "budget ") == LinesStartingWith(b.report, "budget "));
         // The whole package, byte for byte.
-        std::ifstream fa(plain.path / "quad.wc3fx", std::ios::binary), fb(flagged.path / "quad.wc3fx", std::ios::binary);
+        std::ifstream fa(plain.path / "quad.effect.json", std::ios::binary), fb(flagged.path / "quad.effect.json", std::ios::binary);
         const std::string sa{std::istreambuf_iterator<char>(fa), {}}, sb{std::istreambuf_iterator<char>(fb), {}};
         CHECK(sa == sb);
     }
@@ -3379,7 +3495,7 @@ TEST_CASE("tiers and budget do not depend on the reference flag", "[unity]") {
 TEST_CASE("emitters report their gamma error as layers do, mod2x asks for hdr", "[unity]") {
     using A = renderer::bls::GxMatAlpha;
     TempDir temp;
-    const Pe2Export x = ExportPe2(uf::Pe2BlendEffect(), temp.path);
+    const SpriteExport x = ExportSprite(uf::SpriteBlendEffect(), temp.path);
     // Stage 1's layer rule: every blended mode, AlphaKey and Opaque not.
     const std::pair<const char*, A> modes[] = {
         {"Blend", A::Blend}, {"Additive", A::Add}, {"Modulate", A::Modulate}, {"Mod2X", A::Modulate2X}};
@@ -3414,7 +3530,7 @@ RibbonExport ExportRibbons(const mdx::Model& model, const fs::path& folder, cons
     const UnityExportResult result = Export(e, folder, options);
     INFO(result.error);
     REQUIRE(result.ok);
-    return {ReadJson(folder / "quad.wc3fx"), result.report};
+    return {ReadJson(folder / "quad.effect.json"), result.report};
 }
 
 bool HasLine(const std::vector<std::string>& report, const std::string& line) {
@@ -3502,7 +3618,7 @@ TEST_CASE("ribbon statics come from the renderer", "[unity][ribbon]") {
     TempDir temp;
     const mdx::Model model = uf::RibbonEffect();
     const RibbonExport x = ExportRibbons(model, temp.path);
-    CHECK(x.doc.u32Of("schemaVersion") == 4);
+    CHECK(x.doc.u32Of("schemaVersion") == 5);
     const json::Value& ribbons = x.doc.arrayOf("ribbons");
     REQUIRE(ribbons.size() == 2);
     const f32 unitScale = UnityExportOptions{}.unitScale;
@@ -3766,7 +3882,7 @@ TEST_CASE("ribbon template mirror equals RibbonEmitter", "[unity][ribbon]") {
     }
 }
 
-TEST_CASE("ribbon uv through Wc3Particle equals BuildStrip", "[unity][ribbon]") {
+TEST_CASE("ribbon uv through FxParticle equals BuildStrip", "[unity][ribbon]") {
     namespace ribbon = renderer::ribbon;
     for (const auto& [rows, cols] : {std::pair{1, 1}, std::pair{2, 3}, std::pair{4, 2}}) {
         for (i32 slot = 0; slot < rows * cols; ++slot) {
@@ -3802,21 +3918,21 @@ TEST_CASE("ribbon uv through Wc3Particle equals BuildStrip", "[unity][ribbon]") 
     }
 }
 
-// ---- Stage 4: PE1 --------------------------------------------------------
+// ---- Stage 4: model emitter --------------------------------------------------------
 
-TEST_CASE("pe1 param curves match Evaluate", "[unity][pe1]") {
+TEST_CASE("model emitter param curves match Evaluate", "[unity][model-emitters]") {
     TempDir temp;
-    const mdx::Model model = uf::Pe1Effect();
-    const Pe2Export x = ExportPe2(model, temp.path);
+    const mdx::Model model = uf::ModelEmitterEffect();
+    const SpriteExport x = ExportSprite(model, temp.path);
     const f32 unitScale = UnityExportOptions{}.unitScale;
-    const json::Value& pe1 = x.doc.arrayOf("pe1");
-    REQUIRE(pe1.size() == 3);
-    CHECK(pe1.at(0).stringOf("name") == "Spit");
-    CHECK(pe1.at(0).stringOf("node") == "Spit");
-    CHECK(pe1.at(0).stringOf("model") == "Effects\\Child.mdx");
-    CHECK(pe1.at(0).f32Of("lifeSpan") == Approx(0.9f));
-    CHECK(pe1.at(2).stringOf("model").empty());
-    io::MdxModelAdapter adapter{uf::Pe1Effect()};
+    const json::Value& modelEmitters = x.doc.arrayOf("modelEmitters");
+    REQUIRE(modelEmitters.size() == 3);
+    CHECK(modelEmitters.at(0).stringOf("name") == "Spit");
+    CHECK(modelEmitters.at(0).stringOf("node") == "Spit");
+    CHECK(modelEmitters.at(0).stringOf("model") == "Effects\\Child.mdx");
+    CHECK(modelEmitters.at(0).f32Of("lifeSpan") == Approx(0.9f));
+    CHECK(modelEmitters.at(2).stringOf("model").empty());
+    io::MdxModelAdapter adapter{uf::ModelEmitterEffect()};
     using State = renderer::model::FrameState::PE1FrameState;
     struct Param {
         const char* prop;
@@ -3841,11 +3957,11 @@ TEST_CASE("pe1 param curves match Evaluate", "[unity][pe1]") {
             times.push_back(ms);
             states.push_back(adapter.Evaluate(PoseRequest::OneClip(ref)).pe1States);
         }
-        for (usize i = 0; i < pe1.size(); ++i) {
-            const json::Value& clip = pe1.at(i).arrayOf("sequences").at(q);
+        for (usize i = 0; i < modelEmitters.size(); ++i) {
+            const json::Value& clip = modelEmitters.at(i).arrayOf("sequences").at(q);
             const bool rateOnGlobal = model.particleEmitters[i].emissionRateTracks.globalSequenceId == 0;
             for (const Param& p : params) {
-                INFO(model.sequences[q].name << " " << pe1.at(i).stringOf("name") << " " << p.prop);
+                INFO(model.sequences[q].name << " " << modelEmitters.at(i).stringOf("name") << " " << p.prop);
                 const std::optional<UnityCurve> curve = ParamCurve(clip, p.prop);
                 REQUIRE(curve.has_value());
                 if (rateOnGlobal && std::string(p.prop) == "rate") {
@@ -3862,7 +3978,7 @@ TEST_CASE("pe1 param curves match Evaluate", "[unity][pe1]") {
     }
 
     // Drip's rate on global sequence 0, against the adapter driven by the global clock.
-    const json::Value& globals = pe1.at(1).arrayOf("globalSequences");
+    const json::Value& globals = modelEmitters.at(1).arrayOf("globalSequences");
     REQUIRE(globals.size() == 1);
     const std::optional<UnityCurve> rate = ParamCurve(globals.at(0), "rate");
     REQUIRE(rate.has_value());
@@ -3882,7 +3998,7 @@ TEST_CASE("pe1 param curves match Evaluate", "[unity][pe1]") {
                RelativeTolerance);
 
     // Drip shows only through bone Gate, gated by geoset 0's alpha over 700-900.
-    const std::optional<UnityCurve> visible = ParamCurve(pe1.at(1).arrayOf("sequences").at(1), "visible");
+    const std::optional<UnityCurve> visible = ParamCurve(modelEmitters.at(1).arrayOf("sequences").at(1), "visible");
     REQUIRE(visible.has_value());
     CHECK(uf::EvalUnityCurve(*visible, ClipTime({333, 1333}, 750)) == 0.0f);
     CHECK(uf::EvalUnityCurve(*visible, ClipTime({333, 1333}, 950)) == 1.0f);
@@ -3890,10 +4006,10 @@ TEST_CASE("pe1 param curves match Evaluate", "[unity][pe1]") {
     const auto has = [&](const std::string& line) {
         return std::find(x.report.begin(), x.report.end(), line) != x.report.end();
     };
-    CHECK(has("PE1 Mute: no spawn model: the viewer spawns nothing, nor does Unity"));
+    CHECK(has("model emitter Mute: no spawn model: the viewer spawns nothing, nor does Unity"));
 }
 
-TEST_CASE("pe1 spawner mirror equals ChildModelEmitter", "[unity][pe1]") {
+TEST_CASE("model emitter spawner mirror equals ChildModelEmitter", "[unity][model-emitters]") {
     // 2000 updates of random frame states and steps (some past the 0.5 s clamp,
     // some invisible, some with a negative lifespan) through the renderer's
     // ChildModelEmitter and the mirror the Unity spawner copies.
@@ -3908,7 +4024,7 @@ TEST_CASE("pe1 spawner mirror equals ChildModelEmitter", "[unity][pe1]") {
             particle::DescFromWc3ChildModelConfig(cfg), {}, seed, {7, 0, [&handles] { return handles++; }});
         particle::ChildModelEmitter* em = owned->AsChildModel();
         REQUIRE(em != nullptr);
-        uf::Pe1Mirror mirror(cfg.lifespan, seed);
+        uf::ModelEmitterMirror mirror(cfg.lifespan, seed);
         std::vector<particle::ChildModelEvent> events;
         u32 most = 0;
         for (int step = 0; step < 2000; ++step) {
@@ -3929,7 +4045,7 @@ TEST_CASE("pe1 spawner mirror equals ChildModelEmitter", "[unity][pe1]") {
             em->Update(dt, 1.0f);
             events.clear();
             em->CollectOutputEvents(events);
-            uf::Pe1MirrorState ms;
+            uf::ModelEmitterMirrorState ms;
             ms.rate = st.emissionRate;
             ms.speed = st.speed;
             ms.latitude = st.latitude;
@@ -3950,7 +4066,7 @@ TEST_CASE("pe1 spawner mirror equals ChildModelEmitter", "[unity][pe1]") {
             std::vector<Vector3f> want, got;
             for (usize n = 0; n < pool.AliveCount(); ++n)
                 want.push_back(pool[pool.AliveAt(n)].position);
-            for (const uf::Pe1Mirror::Particle& p : mirror.Alive())
+            for (const uf::ModelEmitterMirror::Particle& p : mirror.Alive())
                 got.push_back(p.position);
             std::sort(want.begin(), want.end(), key);
             std::sort(got.begin(), got.end(), key);
@@ -3964,16 +4080,16 @@ TEST_CASE("pe1 spawner mirror equals ChildModelEmitter", "[unity][pe1]") {
     }
 }
 
-TEST_CASE("pe1 reference alive count equals a hand-driven ChildModelEmitter", "[unity][pe1]") {
-    const mdx::Model model = uf::Pe1Effect();
-    io::MdxModelAdapter adapter{uf::Pe1Effect()};
+TEST_CASE("model emitter reference alive count equals a hand-driven ChildModelEmitter", "[unity][model-emitters]") {
+    const mdx::Model model = uf::ModelEmitterEffect();
+    io::MdxModelAdapter adapter{uf::ModelEmitterEffect()};
     UnityReport report;
     const UnityNodeTable table{};
     const UnitySpace space{UnityExportOptions{}.unitScale};
-    const std::vector<UnityPe1> pe1 = BuildPe1(adapter, table, space, report);
-    const Pe1ReferenceSet ref = SimulatePe1Reference(adapter, pe1, space, 2);
+    const std::vector<UnityModelEmitter> modelEmitters = BuildModelEmitters(adapter, table, space, report);
+    const ModelEmitterReferenceSet ref = SimulateModelEmitterReference(adapter, modelEmitters, space, 2);
     REQUIRE(ref.sequences.size() == 3);
-    const Pe1SequenceReference& stand = ref.sequences[1];
+    const ModelEmitterSequenceReference& stand = ref.sequences[1];
     CHECK(stand.name == "Stand");
     CHECK(stand.loop);
     REQUIRE(stand.emitters.size() == 3);
@@ -4004,7 +4120,7 @@ TEST_CASE("pe1 reference alive count equals a hand-driven ChildModelEmitter", "[
         // Seed 0 is kept on its own, for Unity's exact comparison.
         CHECK(stand.emitters[0].aliveSeed0[step] == static_cast<u32>(alive));
         if (step % kReferenceSampleEvery == 0) {
-            const Pe1Sample& sample = stand.emitters[0].samples[step / kReferenceSampleEvery];
+            const ModelEmitterSample& sample = stand.emitters[0].samples[step / kReferenceSampleEvery];
             CHECK(sample.countSeed0 == static_cast<u32>(alive));
             const particle::ParticlePool& pool = em.Pool();
             Vector3f sum{0, 0, 0};
@@ -4027,49 +4143,49 @@ TEST_CASE("pe1 reference alive count equals a hand-driven ChildModelEmitter", "[
     CHECK(stand.emitters[0].samples.size() == (steps + kReferenceSampleEvery - 1) / kReferenceSampleEvery);
 }
 
-TEST_CASE("pe1 budget, reference file and tree caps", "[unity][pe1]") {
+TEST_CASE("model emitter budget, reference file and tree caps", "[unity][model-emitters]") {
     TempDir temp;
     UnityExportOptions options;
     options.reference = true;
-    const Pe2Export x = ExportPe2(uf::Pe1Effect(), temp.path, options);
-    REQUIRE(x.doc.find("pe1Budget") != nullptr);
-    const json::Value& budget = *x.doc.find("pe1Budget");
+    const SpriteExport x = ExportSprite(uf::ModelEmitterEffect(), temp.path, options);
+    REQUIRE(x.doc.find("modelEmitterBudget") != nullptr);
+    const json::Value& budget = *x.doc.find("modelEmitterBudget");
     REQUIRE(budget.arrayOf("emitters").size() == 3);
     CHECK(budget.u32Of("depth") == 1);
     CHECK(budget.u32Of("instances") > 0);
     // Mute spawns nothing and adds no instances.
     CHECK(budget.arrayOf("emitters").at(2).find("instances") == nullptr);
     const json::Value ref = ReadJson(temp.path / "quad.reference.json");
-    REQUIRE(ref.find("pe1") != nullptr);
-    const json::Value& pe1 = *ref.find("pe1");
-    REQUIRE(pe1.arrayOf("sequences").size() == 3);
-    CHECK(pe1.arrayOf("sequences").at(1).arrayOf("emitters").size() == 3);
-    const json::Value& spit = pe1.arrayOf("sequences").at(1).arrayOf("emitters").at(0);
+    REQUIRE(ref.find("modelEmitters") != nullptr);
+    const json::Value& modelEmitters = *ref.find("modelEmitters");
+    REQUIRE(modelEmitters.arrayOf("sequences").size() == 3);
+    CHECK(modelEmitters.arrayOf("sequences").at(1).arrayOf("emitters").size() == 3);
+    const json::Value& spit = modelEmitters.arrayOf("sequences").at(1).arrayOf("emitters").at(0);
     CHECK(spit.arrayOf("aliveSeed0").size() == spit.arrayOf("aliveMean").size());
     CHECK(spit.arrayOf("samples").at(0).find("centroidSeed0") != nullptr);
     const auto has = [&](const std::string& prefix) {
         return std::any_of(x.report.begin(), x.report.end(),
                            [&](const std::string& line) { return line.rfind(prefix, 0) == 0; });
     };
-    CHECK(has("budget PE1: peak "));
+    CHECK(has("budget model emitter: peak "));
 
     // A tree over the caps warns.
-    std::vector<UnityPe1> big(1);
+    std::vector<UnityModelEmitter> big(1);
     big[0].name = "Storm";
     big[0].model = "x.mdx";
-    Pe1ReferenceSet heavy;
+    ModelEmitterReferenceSet heavy;
     heavy.peak = {80};
     heavy.totalPeak = 80;
     UnityReport report;
     json::Value doc = json::Value::object();
-    const Pe1Tree tree = ReportPe1Budget(big, heavy, {Pe1Tree{4, 3}}, report, doc);
+    const ModelEmitterTree tree = ReportModelEmitterBudget(big, heavy, {ModelEmitterTree{4, 3}}, report, doc);
     CHECK(tree.instances == 320);
     CHECK(tree.depth == 4);
     const std::vector<std::string> lines = report.Lines();
     const auto line = [&](const std::string& want) { return std::find(lines.begin(), lines.end(), want) != lines.end(); };
-    CHECK(line("budget PE1 Storm: peak 80 children above 64"));
-    CHECK(line("budget PE1 tree: 320 instances above the viewer's cap of 256: both stop spawning there"));
-    CHECK(line("budget PE1 tree: depth 4 above the viewer's cap of 3: nothing spawns below it"));
+    CHECK(line("budget model emitter Storm: peak 80 children above 64"));
+    CHECK(line("budget model emitter tree: 320 instances above the viewer's cap of 256: both stop spawning there"));
+    CHECK(line("budget model emitter tree: depth 4 above the viewer's cap of 3: nothing spawns below it"));
 }
 
 namespace {
@@ -4081,7 +4197,7 @@ std::vector<u32> KeysOf(const json::Value& keys) {
     return out;
 }
 
-/// What `Wc3EffectPlayer` does for one event on the clip clock (R27): the clip's
+/// What `EffectPlayer` does for one event on the clip clock (R27): the clip's
 /// keys in ms from its start, the window `[0, length]`, the cursor one short of
 /// the window after a clip change.
 struct PlayerEventCursor {
@@ -4103,7 +4219,7 @@ TEST_CASE("events: kinds, keys per clip, SPN models and report", "[unity][events
     const UnityExportResult result = Export(e, temp.path);
     INFO(result.error);
     REQUIRE(result.ok);
-    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value doc = ReadJson(temp.path / "quad.effect.json");
     const json::Value& events = doc.arrayOf("events");
     REQUIRE(events.size() == 7);
 
@@ -4138,8 +4254,8 @@ TEST_CASE("events: kinds, keys per clip, SPN models and report", "[unity][events
     CHECK(has("event UBRxScar: no key in the exported clips: it never fires"));
     CHECK(has("event XYZxWhat: unknown kind: neither the viewer nor Unity fires it"));
     CHECK(has("event SPNxNope: SPN id 'Nope' is not in SpawnData.slk: the viewer spawns nothing, nor does Unity"));
-    CHECK(has("event SNDxFoot: SND Foot: a signal only, Unity plays no sound (Wc3EffectPlayer.EventFired)"));
-    CHECK(has("event SPLxBlot: SPL Blot: a signal only, Unity draws no splat (Wc3EffectPlayer.EventFired)"));
+    CHECK(has("event SNDxFoot: SND Foot: a signal only, Unity plays no sound (EffectPlayer.EventFired)"));
+    CHECK(has("event SPLxBlot: SPL Blot: a signal only, Unity draws no splat (EffectPlayer.EventFired)"));
     CHECK(std::none_of(r.begin(), r.end(), [](const std::string& line) {
         return line.find("not exported in stage 1") != std::string::npos;
     }));
@@ -4151,7 +4267,7 @@ TEST_CASE("events: kinds, keys per clip, SPN models and report", "[unity][events
     Exported e2(uf::EventEffect());
     e2.provider.files["Textures\\Quad.blp"] = uf::SolidPng();
     REQUIRE(Export(e2, picked.path, options).ok);
-    const json::Value doc2 = ReadJson(picked.path / "quad.wc3fx");
+    const json::Value doc2 = ReadJson(picked.path / "quad.effect.json");
     REQUIRE(doc2.arrayOf("events").at(0).arrayOf("sequences").size() == 1);
     CHECK(KeysOf(doc2.arrayOf("events").at(0).arrayOf("sequences").at(0)) == std::vector<u32>{0, 567, 1000});
     // No SpawnData.slk: said once.
@@ -4222,20 +4338,14 @@ TEST_CASE("child packages: keys, identities and relative paths", "[unity][childr
     CHECK(ChildKey("", taken) == "child");
     CHECK(ChildIdentity("Effects/Blood.MDL") == "effects\\blood.mdx");
     CHECK(ChildIdentity("effects\\blood.mdx") == ChildIdentity("Effects/Blood.MDL"));
-    CHECK(RelativePackagePath("Blood", true) == "children/Blood/Blood.wc3fx");
-    CHECK(RelativePackagePath("Blood", false) == "../Blood/Blood.wc3fx");
 }
 
 TEST_CASE("child packages: chains, duplicates, cycles, MDL, missing and stale", "[unity][children]") {
     TempDir temp;
-    // An earlier export's child and a folder of the user's.
-    fs::create_directories(temp.path / "children" / "Stale");
-    {
-        std::ofstream(temp.path / "children" / "Stale" / "Stale.wc3fx") << R"({"generator":"WhiteoutFlakes"})";
-        fs::create_directories(temp.path / "children" / "Mine");
-        std::ofstream(temp.path / "children" / "Mine" / "notes.txt") << "keep";
-    }
-
+    std::ofstream(temp.path / "quad_Child_Stale.effect.json")
+        << R"({"generator":"WhiteoutFlakes","parentEffect":"quad"})";
+    std::ofstream(temp.path / "quad_Child_Own.effect.json") << R"({"generator":"WhiteoutFlakes"})";
+    std::ofstream(temp.path / "quad_Child_Stale.prefab") << "keep";
     Exported e(uf::SpawnerEffect(
         {"Effects\\B.mdx", "Other\\B.mdx", "Effects\\Missing.mdx", "effects/b.mdl"}, {"other"}));
     mdx::Writer writer;
@@ -4255,47 +4365,41 @@ TEST_CASE("child packages: chains, duplicates, cycles, MDL, missing and stale", 
     for (const fs::path& folder : result.children)
         folders.push_back(fs::relative(folder, temp.path).generic_string());
     // In the order finished: C before B, which spawns it.
-    CHECK(folders == std::vector<std::string>{"children/C", "children/B", "children/B_2", "children/Other"});
-    CHECK_FALSE(fs::exists(temp.path / "children" / "Stale"));
-    CHECK(fs::exists(temp.path / "children" / "Mine" / "notes.txt"));
+    CHECK(folders == std::vector<std::string>{"quad_Child_C.effect.json", "quad_Child_B.effect.json",
+                                             "quad_Child_B_2.effect.json", "quad_Child_Other.effect.json"});
+    CHECK_FALSE(fs::exists(temp.path / "quad_Child_Stale.effect.json"));
+    CHECK(fs::exists(temp.path / "quad_Child_Stale.prefab"));
+    CHECK(fs::exists(temp.path / "quad_Child_Own.effect.json"));
 
-    const json::Value root = ReadJson(temp.path / "quad.wc3fx");
-    const json::Value& pe1 = root.arrayOf("pe1");
-    REQUIRE(pe1.size() == 4);
-    CHECK(pe1.at(0).stringOf("child") == "children/B/B.wc3fx");
-    CHECK(pe1.at(1).stringOf("child") == "children/B_2/B_2.wc3fx");
-    CHECK(pe1.at(2).find("child") == nullptr);
-    CHECK(pe1.at(3).stringOf("child") == "children/B/B.wc3fx");
-    CHECK(root.arrayOf("events").at(0).stringOf("child") == "children/Other/Other.wc3fx");
+    const json::Value root = ReadJson(temp.path / "quad.effect.json");
+    const json::Value& modelEmitters = root.arrayOf("modelEmitters");
+    REQUIRE(modelEmitters.size() == 4);
+    CHECK(modelEmitters.at(0).stringOf("child") == "quad_Child_B.effect.json");
+    CHECK(modelEmitters.at(1).stringOf("child") == "quad_Child_B_2.effect.json");
+    CHECK(modelEmitters.at(2).find("child") == nullptr);
+    CHECK(modelEmitters.at(3).stringOf("child") == "quad_Child_B.effect.json");
+    CHECK(root.arrayOf("events").at(0).stringOf("child") == "quad_Child_Other.effect.json");
     // Root -> B -> C, and C's way back is cut.
-    CHECK(root.find("pe1Budget")->u32Of("depth") == 3);
+    CHECK(root.find("modelEmitterBudget")->u32Of("depth") == 3);
 
-    const json::Value b = ReadJson(temp.path / "children" / "B" / "B.wc3fx");
-    CHECK(b.arrayOf("pe1").at(0).stringOf("child") == "../C/C.wc3fx");
-    CHECK(fs::exists(temp.path / "children" / "B" / "B.fbx"));
-    CHECK(fs::exists(temp.path / "children" / "B" / "textures"));
-    const json::Value c = ReadJson(temp.path / "children" / "C" / "C.wc3fx");
-    CHECK(c.arrayOf("pe1").at(0).find("child") == nullptr);
-    const auto lineIn = [](const json::Value& doc, const std::string& line) {
-        const json::Value& lines = doc.arrayOf("report");
-        for (std::size_t i = 0; i < lines.size(); ++i)
-            if (lines.at(i).asString() == line)
-                return true;
-        return false;
-    };
-    CHECK(lineIn(c, "child PE1 Spawn0: spawns 'Effects\\b.MDX', which spawns this model: the cycle is cut here; "
-                    "the viewer stops it at depth 3"));
+    const json::Value b = ReadJson(temp.path / "quad_Child_B.effect.json");
+    CHECK(b.arrayOf("modelEmitters").at(0).stringOf("child") == "quad_Child_C.effect.json");
+    CHECK(fs::exists(temp.path / "quad_Child_B.fbx"));
+    CHECK(fs::exists(temp.path / "quad_Child_B_Texture_Quad.png"));
+    const json::Value c = ReadJson(temp.path / "quad_Child_C.effect.json");
+    CHECK(c.arrayOf("modelEmitters").at(0).find("child") == nullptr);
+    CHECK(ReadText(temp.path / "quad_Child_C_Report.txt").find("the cycle is cut here") != std::string::npos);
 
     const auto has = [&](const std::string& line) {
         return std::find(result.report.begin(), result.report.end(), line) != result.report.end();
     };
-    CHECK(has("child PE1 Spawn2: 'Effects\\Missing.mdx' not found: nothing spawns in Unity"));
+    CHECK(has("child model emitter Spawn2: 'Effects\\Missing.mdx' not found: nothing spawns in Unity"));
 
     // A second export into the same folder writes the same children and nothing more.
     const UnityExportResult again = Export(e, temp.path);
     REQUIRE(again.ok);
     CHECK(again.children.size() == 4);
-    CHECK(fs::exists(temp.path / "children" / "Mine" / "notes.txt"));
+    CHECK(fs::exists(temp.path / "quad_Child_Own.effect.json"));
 }
 
 TEST_CASE("batch: the list file, the folders and the summary", "[unity][batch]") {

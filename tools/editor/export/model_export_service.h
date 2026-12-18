@@ -137,7 +137,7 @@ struct ExportOutcome {
     std::string diagnostics;
     /// What was written, one line each, on success.
     std::vector<std::string> summary;
-    /// The files a write names itself (a Unity package's `.wc3fx`), when the caller cannot know them.
+    /// The files a write names itself (a Unity effect's FBX), when the caller cannot know them.
     std::vector<std::filesystem::path> files;
 };
 

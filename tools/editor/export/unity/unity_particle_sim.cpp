@@ -107,6 +107,83 @@ json::Value Numbers(const T& values) {
     return out;
 }
 
+// Only sources with the same draw state can share one output. A local system
+// also has exactly one moving frame, unlike world-space births.
+bool Compatible(const UnityEmitter& a, const UnityEmitter& b) {
+    if (a.texture < 0 || a.texture != b.texture || a.replaceable != b.replaceable || a.blend != b.blend ||
+        a.rows != b.rows || a.cols != b.cols || a.priorityPlane != b.priorityPlane || a.sort != b.sort ||
+        a.modelSpace != b.modelSpace || !(a.headOn || a.tailOn) || !(b.headOn || b.tailOn) ||
+        a.lifeSpan <= 0 || b.lifeSpan <= 0)
+        return false;
+    if (!a.modelSpace)
+        return true;
+    const auto frame = [](const UnityEmitter& e) {
+        const UnityTrs& p = e.local;
+        return std::array<f32, 10>{p.t.x, p.t.y, p.t.z, p.r.x, p.r.y, p.r.z, p.r.w, p.s.x, p.s.y, p.s.z};
+    };
+    return a.node == b.node && frame(a) == frame(b);
+}
+
+struct SpriteGroup {
+    std::vector<usize> indices;
+    std::vector<u32> live;
+    u32 peak = 0;
+    bool head = false, tail = false;
+};
+
+// The VFX Graph 17.6 particle allocator aligns small pools to four entries,
+// and larger ones to a thread group. Round up once after combining streams.
+u32 SharedCapacity(u32 peak) {
+    const u64 need = std::max<u64>(1, (static_cast<u64>(peak) * 115 + 99) / 100);
+    const u64 alignment = need <= 64 ? 4 : 64;
+    return static_cast<u32>(std::min<u64>(8193, (need + alignment - 1) / alignment * alignment));
+}
+
+std::vector<SpriteGroup> SpriteGroups(const std::vector<UnityEmitter>& emitters, const ReferenceSet& ref) {
+    std::vector<SpriteGroup> groups;
+    for (usize i = 0; i < emitters.size(); ++i) {
+        const UnityEmitter& e = emitters[i];
+        std::vector<u32> counts;
+        for (const auto& clip : ref.sequences) {
+            if (i < clip.emitters.size()) {
+                const auto& live = clip.emitters[i].aliveSeedZero;
+                counts.insert(counts.end(), live.begin(), live.end());
+            }
+        }
+        // An unsampled source cannot safely be sized by the peaks of other emitters.
+        const u32 own = i < ref.peak.size() ? ref.peak[i] : 0;
+        SpriteGroup* chosen = nullptr;
+        u32 peak = own;
+        if (own && !counts.empty()) {
+            for (auto& group : groups) {
+                if (!group.peak || group.live.size() != counts.size() ||
+                    !Compatible(emitters[group.indices.front()], e))
+                    continue;
+                u32 combined = 0;
+                for (usize k = 0; k < counts.size(); ++k)
+                    combined = std::max(combined, counts[k] + group.live[k]);
+                if (SharedCapacity(combined) <= 8192) {
+                    chosen = &group;
+                    peak = combined;
+                    break;
+                }
+            }
+        }
+        if (!chosen) {
+            chosen = &groups.emplace_back();
+            chosen->live = std::move(counts);
+        } else {
+            for (usize k = 0; k < counts.size(); ++k)
+                chosen->live[k] += counts[k];
+        }
+        chosen->indices.push_back(i);
+        chosen->peak = peak;
+        chosen->head |= e.headOn;
+        chosen->tail |= e.tailOn;
+    }
+    return groups;
+}
+
 } // namespace
 
 ReferenceSet SimulateReference(const io::MdxModelAdapter& adapter, const std::vector<UnityEmitter>& emitters,
@@ -161,6 +238,7 @@ ReferenceSet SimulateReference(const io::MdxModelAdapter& adapter, const std::ve
         }
         out.emitters.resize(count);
         for (EmitterReference& e : out.emitters) {
+            e.aliveSeedZero.reserve(steps);
             e.aliveMean.reserve(steps);
             e.aliveMin.reserve(steps);
             e.aliveMax.reserve(steps);
@@ -183,7 +261,7 @@ ReferenceSet SimulateReference(const io::MdxModelAdapter& adapter, const std::ve
                 for (u32 k = 0; k < seeds; ++k) {
                     SeedRun& run = *runs[k];
                     particle::Emitter2& em = *run.emitters[i];
-                    // As actor_eval.cpp drives a PE2: the state, then the squirt edge.
+                    // As actor_eval.cpp drives a sprite: the state, then the squirt edge.
                     em.ApplyState(states[i]);
                     if (states[i].squirting && particle::SquirtEdge(states[i].emissionRate, run.edges[i]))
                         em.SetSquirtPending(true);
@@ -208,6 +286,7 @@ ReferenceSet SimulateReference(const io::MdxModelAdapter& adapter, const std::ve
                 e.peak = std::max(e.peak, static_cast<u32>(hi));
                 sumMax += static_cast<u32>(hi);
                 const u32 zero = runs[0]->emitters[i]->TotalAlive();
+                e.aliveSeedZero.push_back(zero);
                 ref.peak[i] = std::max(ref.peak[i], zero);
                 sumZero += zero;
                 if (step % kReferenceSampleEvery == 0)
@@ -244,8 +323,6 @@ void ReportBudget(const std::vector<UnityEmitter>& emitters, const ReferenceSet&
     for (usize i = 0; i < emitters.size(); ++i) {
         const UnityEmitter& e = emitters[i];
         const u32 own = (e.headOn ? 1u : 0u) + (e.tailOn ? 1u : 0u);
-        outputs += own;
-        ++tiers[e.tier];
         if (e.texture >= 0)
             textures.insert(e.texture);
         json::Value entry = json::Value::object();
@@ -259,7 +336,21 @@ void ReportBudget(const std::vector<UnityEmitter>& emitters, const ReferenceSet&
     for (const i32 t : textures)
         if (static_cast<usize>(t) < textureBytes.size())
             bytes += textureBytes[static_cast<usize>(t)];
-    const u32 systems = static_cast<u32>(emitters.size());
+    const auto groups = SpriteGroups(emitters, reference);
+    const u32 systems = static_cast<u32>(groups.size());
+    json::Value batches = json::Value::array();
+    for (const SpriteGroup& group : groups) {
+        const u32 draws = static_cast<u32>(group.head) + static_cast<u32>(group.tail);
+        const u32 capacity = group.indices.size() == 1 ? emitters[group.indices[0]].tier : SharedCapacity(group.peak);
+        outputs += draws;
+        ++tiers[capacity];
+        json::Value batch = json::Value::object();
+        batch.set("sources", Numbers(group.indices));
+        batch.set("peak", json::Value::number(group.peak));
+        batch.set("capacity", json::Value::number(capacity));
+        batch.set("outputs", json::Value::number(draws));
+        batches.push(std::move(batch));
+    }
 
     json::Value tierList = json::Value::array();
     std::string tierText;
@@ -278,6 +369,7 @@ void ReportBudget(const std::vector<UnityEmitter>& emitters, const ReferenceSet&
 
     json::Value budget = json::Value::object();
     budget.set("peak", json::Value::number(reference.totalPeak));
+    budget.set("groups", std::move(batches));
     budget.set("systems", json::Value::number(systems));
     budget.set("outputs", json::Value::number(outputs));
     budget.set("textureBytes", json::Value::number(static_cast<f64>(bytes)));
@@ -286,7 +378,8 @@ void ReportBudget(const std::vector<UnityEmitter>& emitters, const ReferenceSet&
     if (systems > 0) {
         report.Add("budget", "model",
                    "peak " + std::to_string(reference.totalPeak) + " particles, " + std::to_string(systems) +
-                       " systems, " + std::to_string(outputs) + " outputs, tiers " + tierText + ", textures " +
+                       (systems == 1 ? " system, " : " systems, ") + std::to_string(outputs) +
+                       (outputs == 1 ? " output, tiers " : " outputs, tiers ") + tierText + ", textures " +
                        std::to_string(bytes) + " B (RGBA8, no mips or compression)");
         if (reference.totalPeak > kParticleWarning)
             warn("particles",

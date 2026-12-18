@@ -1,9 +1,0 @@
-{
-  "name": "Wc3Effects.Editor",
-  "rootNamespace": "Wc3Effects",
-  "references": ["Wc3Effects.Runtime"],
-  "includePlatforms": ["Editor"],
-  "excludePlatforms": [],
-  "allowUnsafeCode": false,
-  "autoReferenced": true
-}

@@ -27,3 +27,8 @@ tools/facefx_oracle
 tools/wmo_detail_oracle
 .claude
 d3_render_audit/
+
+# Effect Kit transfers are local, including interrupted exports.
+*.effect.json
+*.effect.json.meta
+*.effect.json~

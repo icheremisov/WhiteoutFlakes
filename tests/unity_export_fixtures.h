@@ -78,7 +78,7 @@ inline textures::Texture GradientTexture() {
     return texture;
 }
 
-/// The PE2 flipbook of Pe2PixelEffect.
+/// The sprite flipbook of SpritePixelEffect.
 inline constexpr const char* kCellsTexture = "Textures\\Cells.blp";
 
 /// A 16x16 opaque 2x2 flipbook of pure colours, row by row from the image top:
@@ -175,15 +175,15 @@ inline mdx::Model AnimatedQuadEffect() {
     return model;
 }
 
-/// QuadEffect plus one PE2 and one ribbon node, which stage 1 does not export.
+/// QuadEffect plus one sprite and one ribbon node, which stage 1 does not export.
 inline mdx::Model QuadEffectWithEmitters() {
     mdx::Model model = QuadEffect();
-    mdx::ParticleEmitter2 pe2;
-    pe2.node.name = "Sparks";
-    pe2.node.objectId = 1;
-    pe2.node.parentId = 0;
-    pe2.node.type = mdx::Node::NodeType::ParticleEmitter2;
-    model.particleEmitters2.push_back(pe2);
+    mdx::ParticleEmitter2 sprite;
+    sprite.node.name = "Sparks";
+    sprite.node.objectId = 1;
+    sprite.node.parentId = 0;
+    sprite.node.type = mdx::Node::NodeType::ParticleEmitter2;
+    model.particleEmitters2.push_back(sprite);
     mdx::RibbonEmitter ribbon;
     ribbon.node.name = "Trail";
     ribbon.node.objectId = 2;
@@ -586,9 +586,9 @@ inline mdx::Model CompareEffect() {
 }
 
 
-/// One PE2 over QuadEffect's root, every static parameter set: a 2x2 flipbook
+/// One sprite over QuadEffect's root, every static parameter set: a 2x2 flipbook
 /// of texture 0, filter mode 0 (Blend), head only, unsorted.
-inline mdx::ParticleEmitter2 FixturePe2(const char* name, u32 objectId, u32 parentId) {
+inline mdx::ParticleEmitter2 FixtureSprite(const char* name, u32 objectId, u32 parentId) {
     mdx::ParticleEmitter2 pe;
     pe.node.name = name;
     pe.node.objectId = objectId;
@@ -616,16 +616,16 @@ inline mdx::ParticleEmitter2 FixturePe2(const char* name, u32 objectId, u32 pare
     return pe;
 }
 
-/// QuadEffect with five PE2 (objectIds 1-5 under the root, pivots apart) of
+/// QuadEffect with five sprite (objectIds 1-5 under the root, pivots apart) of
 /// MDX filter modes 0-4: Blend unsorted and head only, Additive tail only,
 /// Modulate both, Mod2X a sorted line emitter, AlphaKey in model space with
 /// XY quads, a 4x1 flipbook and descending cells repeated three times.
-inline mdx::Model Pe2BlendEffect() {
+inline mdx::Model SpriteBlendEffect() {
     using F = mdx::Node::NodeFlag;
     mdx::Model model = QuadEffect();
     for (u32 i = 0; i < 5; ++i) {
         static const char* const names[5] = {"Blend", "Additive", "Modulate", "Mod2X", "AlphaKey"};
-        mdx::ParticleEmitter2 pe = FixturePe2(names[i], i + 1, 0);
+        mdx::ParticleEmitter2 pe = FixtureSprite(names[i], i + 1, 0);
         pe.filterMode = i;
         pe.headOrTail = i == 1 ? 1 : i == 2 ? 2 : 0;
         model.pivotPoints.push_back(Vector3f{10.0f * static_cast<f32>(i), -5.0f, 20.0f});
@@ -646,13 +646,13 @@ inline mdx::Model Pe2BlendEffect() {
 
 /// QuadEffect with global sequence 0 (700 ms) and, under the root:
 ///   - bone `Arm` (1) sliding along x over Stand and Death, and under it the
-///     model-space, sorted Blend PE2 `Spray` (3), its own rotation keyed, with
+///     model-space, sorted Blend sprite `Spray` (3), its own rotation keyed, with
 ///     Linear rate, Hermite speed, Linear gravity, latitude, width and length
 ///     and a stepped visibility with a zero in the middle of Stand;
 ///   - bone `Gate` (2), gated by geoset 0's animation (alpha 0 over 700-900),
-///     and under it the world-space Additive PE2 `Drift` (4), its rate on the
+///     and under it the world-space Additive sprite `Drift` (4), its rate on the
 ///     global sequence.
-inline mdx::Model Pe2AnimatedEffect() {
+inline mdx::Model SpriteAnimatedEffect() {
     using I = mdx::InterpolationType;
     mdx::Model model = QuadEffect();
     model.globalSequences = {700};
@@ -680,7 +680,7 @@ inline mdx::Model Pe2AnimatedEffect() {
     ga.alphaTracks = FixtureTrack<f32>(I::None, {333, 700, 900}, {1.0f, 0.0f, 1.0f});
     model.geosetAnimations.push_back(ga);
 
-    mdx::ParticleEmitter2 spray = FixturePe2("Spray", 3, 1);
+    mdx::ParticleEmitter2 spray = FixtureSprite("Spray", 3, 1);
     spray.node.flags = static_cast<mdx::Node::NodeFlag>(static_cast<u32>(mdx::Node::NodeFlag::ModelSpace) |
                                                         static_cast<u32>(mdx::Node::NodeFlag::SortPrimitives));
     spray.node.rotationTracks = FixtureTrack<Quaternion>(I::Linear, {333, 1333},
@@ -695,7 +695,7 @@ inline mdx::Model Pe2AnimatedEffect() {
     spray.visibilityTracks = FixtureTrack<f32>(I::None, {333, 800, 1000}, {1, 0, 1});
     model.particleEmitters2.push_back(spray);
 
-    mdx::ParticleEmitter2 drift = FixturePe2("Drift", 4, 2);
+    mdx::ParticleEmitter2 drift = FixtureSprite("Drift", 4, 2);
     drift.filterMode = 1;
     drift.emissionRateTracks = FixtureTrack<f32>(I::Linear, {0, 350, 700}, {5, 20, 5});
     drift.emissionRateTracks.globalSequenceId = 0;
@@ -706,12 +706,12 @@ inline mdx::Model Pe2AnimatedEffect() {
     return model;
 }
 
-/// QuadEffect with one squirt PE2 under the root whose Linear rate track goes
+/// QuadEffect with one squirt sprite under the root whose Linear rate track goes
 /// 0 -> 12 -> 0 -> 8 over the looping Stand; the renderer holds each key.
-inline mdx::Model Pe2SquirtEffect() {
+inline mdx::Model SpriteSquirtEffect() {
     using I = mdx::InterpolationType;
     mdx::Model model = QuadEffect();
-    mdx::ParticleEmitter2 pe = FixturePe2("Burst", 1, 0);
+    mdx::ParticleEmitter2 pe = FixtureSprite("Burst", 1, 0);
     pe.squirt = 1;
     pe.emissionRateTracks = FixtureTrack<f32>(I::Linear, {333, 500, 700, 1000}, {0, 12, 0, 8});
     model.particleEmitters2.push_back(pe);
@@ -719,11 +719,11 @@ inline mdx::Model Pe2SquirtEffect() {
     return model;
 }
 
-/// QuadEffect with one PE2 under the root that keeps 20000 particles alive
+/// QuadEffect with one sprite under the root that keeps 20000 particles alive
 /// (rate 20000, life 1 s): more than the largest capacity tier holds.
-inline mdx::Model Pe2FloodEffect() {
+inline mdx::Model SpriteFloodEffect() {
     mdx::Model model = QuadEffect();
-    mdx::ParticleEmitter2 pe = FixturePe2("Flood", 1, 0);
+    mdx::ParticleEmitter2 pe = FixtureSprite("Flood", 1, 0);
     pe.emissionRate = 20000.0f;
     pe.lifespan = 1.0f;
     model.particleEmitters2.push_back(pe);
@@ -734,7 +734,7 @@ inline mdx::Model Pe2FloodEffect() {
 /// QuadEffect with two global sequences (700, 450) that Stand's start (333) lands
 /// mid-loop in. Blink's visibility is keyed on global sequence 0; Flicker hangs off
 /// bone Pulse, whose geoset 0 alpha is keyed on global sequence 1; Mixed has both.
-inline mdx::Model Pe2GlobalVisibilityEffect() {
+inline mdx::Model SpriteGlobalVisibilityEffect() {
     using I = mdx::InterpolationType;
     mdx::Model model = QuadEffect();
     model.globalSequences = {700, 450};
@@ -754,14 +754,14 @@ inline mdx::Model Pe2GlobalVisibilityEffect() {
     ga.alphaTracks.globalSequenceId = 1;
     model.geosetAnimations.push_back(ga);
 
-    mdx::ParticleEmitter2 blink = FixturePe2("Blink", 2, 0);
+    mdx::ParticleEmitter2 blink = FixtureSprite("Blink", 2, 0);
     blink.visibilityTracks = FixtureTrack<f32>(I::None, {0, 250, 500}, {1, 0, 1});
     blink.visibilityTracks.globalSequenceId = 0;
     model.particleEmitters2.push_back(blink);
 
-    model.particleEmitters2.push_back(FixturePe2("Flicker", 3, 1));
+    model.particleEmitters2.push_back(FixtureSprite("Flicker", 3, 1));
 
-    mdx::ParticleEmitter2 mixed = FixturePe2("Mixed", 4, 1);
+    mdx::ParticleEmitter2 mixed = FixtureSprite("Mixed", 4, 1);
     mixed.visibilityTracks = blink.visibilityTracks;
     model.particleEmitters2.push_back(mixed);
 
@@ -770,14 +770,14 @@ inline mdx::Model Pe2GlobalVisibilityEffect() {
     return model;
 }
 
-/// QuadEffect with six still squirt PE2 (objectIds 1-6 under the root) that each
+/// QuadEffect with six still squirt sprite (objectIds 1-6 under the root) that each
 /// fire one particle 100 ms into Stand: speed and gravity 0, born on the pivot,
 /// life 1 s, a quad wider than any frame that sees it, the `kCellsTexture`
 /// flipbook. Over the first half of life the head walks cells 0-3 while colour
 /// and alpha fall from white, 255 to (0.8, 0.6, 0.4), 128, which the second half
 /// holds on cell 3. Blend, Additive, Modulate, Mod2X and AlphaKey draw the head
 /// alone at (0, 0, 200), AlphaKey 20 units nearer -x; Tail is Blend's tail alone.
-inline mdx::Model Pe2PixelEffect() {
+inline mdx::Model SpritePixelEffect() {
     using I = mdx::InterpolationType;
     mdx::Model model = QuadEffect();
     mdx::Texture cells;
@@ -785,7 +785,7 @@ inline mdx::Model Pe2PixelEffect() {
     model.textures.push_back(cells);
     static const char* const names[6] = {"Blend", "Additive", "Modulate", "Mod2X", "AlphaKey", "Tail"};
     for (u32 i = 0; i < 6; ++i) {
-        mdx::ParticleEmitter2 pe = FixturePe2(names[i], i + 1, 0);
+        mdx::ParticleEmitter2 pe = FixtureSprite(names[i], i + 1, 0);
         pe.filterMode = i == 5 ? 0 : i;
         pe.headOrTail = i == 5 ? 1 : 0;
         pe.textureId = 1;
@@ -813,11 +813,11 @@ inline mdx::Model Pe2PixelEffect() {
 }
 
 /// QuadEffect with bone `Arm` (1) under the root sliding 60 units along y over
-/// Stand, and under it two squirt PE2 that each fire one particle 67 ms into
+/// Stand, and under it two squirt sprite that each fire one particle 67 ms into
 /// Stand, straight up at speed 80 under gravity 50, born on the pivot (0, 0, 40)
 /// and living 0.9 s, dead before the next loop's burst: `Fly` (2) in world
 /// space, `Ride` (3) in model space.
-inline mdx::Model Pe2SingleEffect() {
+inline mdx::Model SpriteSingleEffect() {
     using I = mdx::InterpolationType;
     mdx::Model model = QuadEffect();
 
@@ -831,7 +831,7 @@ inline mdx::Model Pe2SingleEffect() {
     model.pivotPoints.push_back(Vector3f{0, 0, 40});
 
     for (u32 i = 0; i < 2; ++i) {
-        mdx::ParticleEmitter2 pe = FixturePe2(i == 0 ? "Fly" : "Ride", 2 + i, 1);
+        mdx::ParticleEmitter2 pe = FixtureSprite(i == 0 ? "Fly" : "Ride", 2 + i, 1);
         if (i == 1)
             pe.node.flags = mdx::Node::NodeFlag::ModelSpace;
         pe.squirt = 1;
@@ -849,14 +849,14 @@ inline mdx::Model Pe2SingleEffect() {
     return model;
 }
 
-/// QuadEffect with the Cells texture whole (1x1 flipbook) and three Blend PE2
+/// QuadEffect with the Cells texture whole (1x1 flipbook) and three Blend sprite
 /// under the root, pivots at (100, 0, 50), each node turned 90 degrees about
 /// (1, 1, 0) so that it squirts one particle along the WC3 XY plane 100 ms into
 /// Stand, without gravity: `Fast` (1) and `Slow` (2) XY-quad heads, 32 units
 /// wide, at speed 30 and 0.05 (under the renderer's 1e-6 in squared metres,
 /// over it in squared WC3 units); `Tail` (3) a tail only, 8 units wide, at
 /// speed 30 with tail length 1.5.
-inline mdx::Model Pe2OrientEffect() {
+inline mdx::Model SpriteOrientEffect() {
     using I = mdx::InterpolationType;
     using F = mdx::Node::NodeFlag;
     mdx::Model model = QuadEffect();
@@ -865,7 +865,7 @@ inline mdx::Model Pe2OrientEffect() {
     model.textures.push_back(cells);
     static const char* const names[3] = {"Fast", "Slow", "Tail"};
     for (u32 i = 0; i < 3; ++i) {
-        mdx::ParticleEmitter2 pe = FixturePe2(names[i], i + 1, 0);
+        mdx::ParticleEmitter2 pe = FixtureSprite(names[i], i + 1, 0);
         pe.node.flags = i == 2 ? F::None : F::XYQuad;
         pe.node.rotationTracks =
             FixtureTrack<Quaternion>(I::Linear, {333, 1333}, {AxisAngle({1, 1, 0}, 90), AxisAngle({1, 1, 0}, 90)});
@@ -904,10 +904,10 @@ inline mdx::Model Pe2OrientEffect() {
 /// along x from -60 to 60 and back. Under it, both on the `kCellsTexture` 2x2
 /// flipbook: `Smoke` (2), Blend, head only, in model space, so it rides with the
 /// bone; `Glow` (3), Additive, head and tail, in world space, so it trails behind.
-inline mdx::Model Pe2CompareEffect() {
+inline mdx::Model SpriteCompareEffect() {
     using I = mdx::InterpolationType;
     mdx::Model model = QuadEffect();
-    model.modelName = "pe2_compare_effect";
+    model.modelName = "sprite_compare_effect";
     model.sequences.clear();
     mdx::Sequence stand;
     stand.name = "Stand";
@@ -938,7 +938,7 @@ inline mdx::Model Pe2CompareEffect() {
 
     static const char* const names[2] = {"Smoke", "Glow"};
     for (u32 i = 0; i < 2; ++i) {
-        mdx::ParticleEmitter2 pe = FixturePe2(names[i], 2 + i, 1);
+        mdx::ParticleEmitter2 pe = FixtureSprite(names[i], 2 + i, 1);
         pe.node.flags = i == 0 ? mdx::Node::NodeFlag::ModelSpace : mdx::Node::NodeFlag::None;
         pe.filterMode = i;
         pe.headOrTail = i == 0 ? 0 : 2;
@@ -1073,7 +1073,7 @@ inline mdx::Model RibbonModeEffect(u32 filterMode) {
     return model;
 }
 
-inline mdx::ParticleEmitter FixturePe1(const char* name, u32 objectId, u32 parentId, const char* child) {
+inline mdx::ParticleEmitter FixtureModelEmitter(const char* name, u32 objectId, u32 parentId, const char* child) {
     mdx::ParticleEmitter pe;
     pe.node.name = name;
     pe.node.objectId = objectId;
@@ -1090,15 +1090,15 @@ inline mdx::ParticleEmitter FixturePe1(const char* name, u32 objectId, u32 paren
 }
 
 /// QuadEffect with global sequence 0 (700 ms) and, under the root:
-///   - bone `Arm` (1) sliding along x over Stand, and under it the PE1 `Spit` (3)
+///   - bone `Arm` (1) sliding along x over Stand, and under it the model emitter `Spit` (3)
 ///     spawning `Effects\\Child.mdx`, with Linear rate, Hermite speed, Linear
 ///     latitude, longitude, gravity and lifespan and a stepped visibility with a
 ///     zero in the middle of Stand;
 ///   - bone `Gate` (2), gated by geoset 0's animation (alpha 0 over 700-900), and
-///     under it the PE1 `Drip` (4) spawning `Effects\\Drop.mdl`, its rate on the
+///     under it the model emitter `Drip` (4) spawning `Effects\\Drop.mdl`, its rate on the
 ///     global sequence;
-///   - the PE1 `Mute` (5) under the root, with no spawn model.
-inline mdx::Model Pe1Effect() {
+///   - the model emitter `Mute` (5) under the root, with no spawn model.
+inline mdx::Model ModelEmitterEffect() {
     using I = mdx::InterpolationType;
     mdx::Model model = QuadEffect();
     model.globalSequences = {700};
@@ -1125,7 +1125,7 @@ inline mdx::Model Pe1Effect() {
     ga.alphaTracks = FixtureTrack<f32>(I::None, {333, 700, 900}, {1.0f, 0.0f, 1.0f});
     model.geosetAnimations.push_back(ga);
 
-    mdx::ParticleEmitter spit = FixturePe1("Spit", 3, 1, "Effects\\Child.mdx");
+    mdx::ParticleEmitter spit = FixtureModelEmitter("Spit", 3, 1, "Effects\\Child.mdx");
     spit.emissionRateTracks = FixtureTrack<f32>(I::Linear, {0, 333, 833, 1333, 1800}, {3, 0, 40, 10, 25});
     spit.speedTracks = FixtureTrack<f32>(I::Hermite, {333, 1000, 1333}, {50, 150, 80}, {0, 120, -40}, {60, 120, 0});
     spit.latitudeTracks = FixtureTrack<f32>(I::Linear, {333, 1333}, {0.1f, 1.2f});
@@ -1135,12 +1135,12 @@ inline mdx::Model Pe1Effect() {
     spit.visibilityTracks = FixtureTrack<f32>(I::None, {333, 800, 1000}, {1, 0, 1});
     model.particleEmitters.push_back(spit);
 
-    mdx::ParticleEmitter drip = FixturePe1("Drip", 4, 2, "Effects\\Drop.mdl");
+    mdx::ParticleEmitter drip = FixtureModelEmitter("Drip", 4, 2, "Effects\\Drop.mdl");
     drip.emissionRateTracks = FixtureTrack<f32>(I::Linear, {0, 350, 700}, {5, 20, 5});
     drip.emissionRateTracks.globalSequenceId = 0;
     model.particleEmitters.push_back(drip);
 
-    model.particleEmitters.push_back(FixturePe1("Mute", 5, 0, ""));
+    model.particleEmitters.push_back(FixtureModelEmitter("Mute", 5, 0, ""));
 
     model.pivotPoints = {Vector3f{0, 0, 0}, Vector3f{10, 20, 5}, Vector3f{-15, 0, 10}, Vector3f{14, 26, 30},
                          Vector3f{-20, 4, 12}, Vector3f{0, 0, 40}};
@@ -1200,7 +1200,7 @@ inline std::vector<u8> SpawnDataSlk() {
     return std::vector<u8>(text.begin(), text.end());
 }
 
-/// QuadEffect with one PE1 per path of @p children under the root (`Spawn0`,
+/// QuadEffect with one model emitter per path of @p children under the root (`Spawn0`,
 /// `Spawn1`, ... from object id 1) and, for each id of @p spawnEvents, an SPN
 /// event keyed on Stand's first ms after them.
 inline mdx::Model SpawnerEffect(const std::vector<std::string>& children,
@@ -1209,7 +1209,7 @@ inline mdx::Model SpawnerEffect(const std::vector<std::string>& children,
     u32 id = 1;
     for (const std::string& child : children) {
         const std::string name = "Spawn" + std::to_string(id - 1);
-        model.particleEmitters.push_back(FixturePe1(name.c_str(), id++, 0, child.c_str()));
+        model.particleEmitters.push_back(FixtureModelEmitter(name.c_str(), id++, 0, child.c_str()));
         model.pivotPoints.push_back(Vector3f{0, 0, 10});
     }
     for (const std::string& spn : spawnEvents) {

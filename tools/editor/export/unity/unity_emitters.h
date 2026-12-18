@@ -68,16 +68,16 @@ std::vector<UnityEmitter> BuildEmitters(const io::MdxModelAdapter& adapter, cons
 /// plus, for a squirt emitter, its (int)rate burst.
 f32 CapacityNeed(const UnityEmitter& emitter, u32 peak);
 
-/// The capacity tiers of the PE2 templates, smallest first.
+/// The capacity tiers of the sprite templates, smallest first.
 inline constexpr u32 kCapacityTiers[] = {128u, 512u, 2048u, 8192u};
 
 /// The smallest of `kCapacityTiers` that holds @p need; the largest above that.
 u32 CapacityTier(f32 need);
 
-/// `PE2_<blend>_<Local|World>_<tier>`.
+/// `Sprite_<blend>_<Local|World>_<tier>`.
 std::string EmitterTemplate(const UnityEmitter& emitter);
 
-/// `emitters` of the `.wc3fx`.
+/// `emitters` of the `.effect.json`.
 ::whiteout::models::gltf::json::Value EmittersJson(const std::vector<UnityEmitter>& emitters);
 
 } // namespace whiteout::flakes::tools::unity_export

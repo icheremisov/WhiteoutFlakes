@@ -68,7 +68,7 @@ RibbonReferenceSet SimulateRibbonReference(const io::MdxModelAdapter& adapter, c
 /// the largest tier gets it and a line in @p report.
 void AssignRibbonTiers(std::vector<UnityRibbon>& ribbons, const RibbonReferenceSet& reference, UnityReport& report);
 
-/// The `ribbons` entry of the `.wc3fx` budget and its line in @p report.
+/// The `ribbons` entry of the `.effect.json` budget and its line in @p report.
 ::whiteout::models::gltf::json::Value RibbonBudget(const std::vector<UnityRibbon>& ribbons,
                                                    const RibbonReferenceSet& reference, UnityReport& report);
 
