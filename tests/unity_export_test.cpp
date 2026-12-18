@@ -2526,9 +2526,12 @@ TEST_CASE("pe2 blend maps through DescFromWc3Config", "[unity]") {
     CHECK(emitters.at(4).stringOf("template") == "PE2_AlphaKey_Local_128");
 }
 
-TEST_CASE("pe2 lifetime curves match ParticleCurve", "[unity]") {
+namespace {
+
+/// The exported lifetime colour, alpha and size of every emitter of @p model against ParticleCurve.
+void CheckLifetimes(const mdx::Model& model) {
     TempDir temp;
-    const Pe2Export x = ExportPe2(uf::Pe2BlendEffect(), temp.path);
+    const Pe2Export x = ExportPe2(model, temp.path);
     const f32 unitScale = UnityExportOptions{}.unitScale;
     const json::Value& emitters = x.doc.arrayOf("emitters");
     for (usize i = 0; i < emitters.size(); ++i) {
@@ -2554,6 +2557,48 @@ TEST_CASE("pe2 lifetime curves match ParticleCurve", "[unity]") {
     }
 }
 
+/// The exported head and tail cells of every emitter of @p model against CellAnimTrack.
+void CheckCells(const mdx::Model& model) {
+    TempDir temp;
+    const Pe2Export x = ExportPe2(model, temp.path);
+    const json::Value& emitters = x.doc.arrayOf("emitters");
+    for (usize i = 0; i < emitters.size(); ++i) {
+        const UnityEmitter e = EmitterFromJson(emitters.at(i));
+        const particle::LifetimeCurves& curves = x.descs[i]->curves;
+        INFO(e.name << " midTime " << e.midTime);
+        usize misses = 0;
+        for (const f32 u : Ages(e.midTime)) {
+            if (uf::Pe2Cell(e.headLife, e.headDecay, e.midTime, u) != curves.headCells.Evaluate(u))
+                ++misses;
+            if (uf::Pe2Cell(e.tailLife, e.tailDecay, e.midTime, u) != curves.tailCells.Evaluate(u))
+                ++misses;
+        }
+        CHECK(misses == 0);
+    }
+}
+
+/// Pe2BlendEffect with a middle-key time before 0 and past 1, which MDX allows.
+mdx::Model MidTimeOutOfRange() {
+    mdx::Model model = uf::Pe2BlendEffect();
+    model.particleEmitters2[0].time = -0.25f;
+    model.particleEmitters2[1].time = 1.5f;
+    return model;
+}
+
+} // namespace
+
+TEST_CASE("pe2 lifetime curves match ParticleCurve", "[unity]") {
+    CheckLifetimes(uf::Pe2BlendEffect());
+}
+
+TEST_CASE("pe2 lifetime curves match ParticleCurve with midTime outside [0, 1]", "[unity]") {
+    CheckLifetimes(MidTimeOutOfRange());
+}
+
+TEST_CASE("pe2 cells match CellAnimTrack with midTime outside [0, 1]", "[unity]") {
+    CheckCells(MidTimeOutOfRange());
+}
+
 TEST_CASE("pe2 cells match CellAnimTrack", "[unity]") {
     TempDir temp;
     const Pe2Export x = ExportPe2(uf::Pe2BlendEffect(), temp.path);
@@ -2564,19 +2609,7 @@ TEST_CASE("pe2 cells match CellAnimTrack", "[unity]") {
     CHECK(key.headLife.y == 0.0f);
     CHECK(key.headLife.z == 3.0f);
     CHECK(key.headDecay.z == 3.0f);
-    for (usize i = 0; i < emitters.size(); ++i) {
-        const UnityEmitter e = EmitterFromJson(emitters.at(i));
-        const particle::LifetimeCurves& curves = x.descs[i]->curves;
-        INFO(e.name);
-        usize misses = 0;
-        for (const f32 u : Ages(e.midTime)) {
-            if (uf::Pe2Cell(e.headLife, e.headDecay, e.midTime, u) != curves.headCells.Evaluate(u))
-                ++misses;
-            if (uf::Pe2Cell(e.tailLife, e.tailDecay, e.midTime, u) != curves.tailCells.Evaluate(u))
-                ++misses;
-        }
-        CHECK(misses == 0);
-    }
+    CheckCells(uf::Pe2BlendEffect());
 }
 
 TEST_CASE("pe2 param curves match Evaluate", "[unity]") {
@@ -3086,7 +3119,7 @@ TEST_CASE("budget lines and thresholds", "[unity]") {
     const std::vector<std::string> lines = LinesStartingWith(x.report, "budget ");
     REQUIRE(lines.size() == 1);
     CHECK(lines[0] == "budget model: peak " + std::to_string(total) +
-                          " particles, 5 systems, 6 outputs, tiers 128 x5, textures 64 B");
+                          " particles, 5 systems, 6 outputs, tiers 128 x5, textures 64 B (RGBA8, no mips or compression)");
     CHECK(budget->arrayOf("warnings").size() == 0);
 
     // Above 1000 particles.

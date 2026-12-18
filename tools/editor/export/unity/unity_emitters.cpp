@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <limits>
 
 namespace whiteout::flakes::tools::unity_export {
@@ -54,9 +55,28 @@ UnityCurve Constant(f32 v) {
 
 /// The start, mid and end keys of a WC3 three-key curve, read through the curve
 /// itself with its sampling bias off.
+///
+/// MDX allows a middle time outside [0, 1]. Then the curve's middle key sits outside
+/// the life and only one segment is ever sampled (mid to end below 0, start to mid
+/// above 1), so the middle key is read inside that segment, at 0.5, and extended
+/// back to its time; the template's span split reaches the same segment.
 template <typename T>
 std::array<T, 3> Keys(particle::ParticleCurve<T> curve, f32 midTime) {
+    using particle::CurveAdd;
+    using particle::CurveMul;
     curve.SetBias(0.0f);
+    const T start = curve.Evaluate(0.0f);
+    const T end = curve.Evaluate(1.0f);
+    const T half = curve.Evaluate(0.5f);
+    if (midTime < 0.0f) {
+        // half = mid + (end - mid) * f
+        const f32 f = (0.5f - midTime) / (1.0f - midTime);
+        return {start, CurveMul(CurveAdd(half, CurveMul(end, -f)), 1.0f / (1.0f - f)), end};
+    }
+    if (midTime > 1.0f) {
+        // half = start + (mid - start) * (0.5 / midTime)
+        return {start, CurveAdd(start, CurveMul(CurveAdd(half, CurveMul(start, -1.0f)), midTime / 0.5f)), end};
+    }
     f32 mid = midTime;
     if (mid <= 0.0f)
         mid = std::numeric_limits<f32>::denorm_min();
@@ -394,10 +414,10 @@ f32 CapacityNeed(const UnityEmitter& emitter, u32 peak) {
 }
 
 u32 CapacityTier(f32 need) {
-    for (const u32 tier : {128u, 512u, 2048u})
+    for (const u32 tier : kCapacityTiers)
         if (need <= static_cast<f32>(tier))
             return tier;
-    return 8192;
+    return std::end(kCapacityTiers)[-1];
 }
 
 std::string EmitterTemplate(const UnityEmitter& emitter) {

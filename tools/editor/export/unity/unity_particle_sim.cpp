@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <set>
@@ -27,7 +28,6 @@ namespace json = ::whiteout::models::gltf::json;
 namespace particle = ::whiteout::flakes::renderer::particle;
 
 constexpr u32 kSeedBase = 0x1234567u;
-constexpr u32 kTiers[] = {128u, 512u, 2048u, 8192u};
 constexpr u32 kParticleWarning = 1000;
 constexpr u32 kSystemWarning = 8;
 
@@ -227,10 +227,11 @@ void AssignTiers(std::vector<UnityEmitter>& emitters, const ReferenceSet& refere
         UnityEmitter& e = emitters[i];
         const f32 need = CapacityNeed(e, i < reference.peak.size() ? reference.peak[i] : 0);
         e.tier = CapacityTier(need);
-        if (need > static_cast<f32>(kTiers[3]))
+        const u32 top = std::end(kCapacityTiers)[-1];
+        if (need > static_cast<f32>(top))
             report.Add("emitter", e.name,
                        "needs " + std::to_string(static_cast<u32>(std::ceil(need))) +
-                           " particles, above the largest tier (8192); Unity drops the rest");
+                           " particles, above the largest tier (" + std::to_string(top) + "); Unity drops the rest");
     }
 }
 
@@ -286,7 +287,7 @@ void ReportBudget(const std::vector<UnityEmitter>& emitters, const ReferenceSet&
         report.Add("budget", "model",
                    "peak " + std::to_string(reference.totalPeak) + " particles, " + std::to_string(systems) +
                        " systems, " + std::to_string(outputs) + " outputs, tiers " + tierText + ", textures " +
-                       std::to_string(bytes) + " B");
+                       std::to_string(bytes) + " B (RGBA8, no mips or compression)");
         if (reference.totalPeak > kParticleWarning)
             warn("particles",
                  "peak " + std::to_string(reference.totalPeak) + " above " + std::to_string(kParticleWarning));
