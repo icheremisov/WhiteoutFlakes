@@ -187,13 +187,20 @@ namespace Wc3Effects.Editor
 
         const string TemplateFolder = "Packages/com.icheremisov.wc3-effects/VFX/";
 
+        static bool HasChild(Transform parent, string name)
+        {
+            for (var i = 0; i < parent.childCount; ++i)
+                if (parent.GetChild(i).name == name)
+                    return true;
+            return false;
+        }
+
         // One child per PE2 emitter under its node: the template's VisualEffect, its static properties
         // and a binder. Without the template there is only the data (and a warning).
         Wc3EffectData.Emitter[] BuildEmitters(Wc3EffectJson fx, Transform[] nodes, Texture2D[] textures,
             Transform root, float background, List<(Wc3EmitterBinder, int)> binders)
         {
             var result = new Wc3EffectData.Emitter[fx.emitters.Count];
-            var names = new HashSet<(Transform, string)>();
             for (var i = 0; i < fx.emitters.Count; ++i)
             {
                 var e = fx.emitters[i];
@@ -204,12 +211,13 @@ namespace Wc3Effects.Editor
                     Warn($"emitter {e.name}: node '{e.node}' is not in the FBX; it hangs from the root");
                     parent = root;
                 }
-                // Two emitters of one name on a node get a numbered suffix, so each stays findable.
+                // An emitter whose name another child of the node already has (a second emitter, or an
+                // FBX node or mesh) gets a numbered suffix, so its path finds it and not the other.
                 var childName = e.name;
-                for (var n = 1; !names.Add((parent, childName)); ++n)
+                for (var n = 1; HasChild(parent, childName); ++n)
                     childName = $"{e.name}_{n}";
                 if (childName != e.name)
-                    Warn($"emitter {e.name}: another emitter of that name hangs from '{parent.name}'; renamed {childName}");
+                    Warn($"emitter {e.name}: another object of that name hangs from '{parent.name}'; renamed {childName}");
                 var go = new GameObject(childName);
                 var t = go.transform;
                 t.SetParent(parent, false);

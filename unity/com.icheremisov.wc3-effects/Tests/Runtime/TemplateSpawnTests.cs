@@ -31,8 +31,16 @@ namespace Wc3Effects.Tests
             m_Camera.transform.position = new Vector3(0, 0, -5);
         }
 
-        [TearDown]
-        public void TearDown() => Object.Destroy(m_Camera.gameObject);
+        // Also on a failed assert: a leaked effect keeps spawning into the next test's count.
+        [UnityTearDown]
+        public IEnumerator TearDown()
+        {
+            Object.Destroy(m_Camera.gameObject);
+            foreach (var vfx in Object.FindObjectsByType<VisualEffect>(FindObjectsInactive.Include,
+                                                                        FindObjectsSortMode.None))
+                Object.Destroy(vfx.gameObject);
+            yield return null;
+        }
 
         static VisualEffect Spawn(string name)
         {
@@ -63,7 +71,6 @@ namespace Wc3Effects.Tests
                 m_Camera.Render();
                 alive = vfx.aliveParticleCount;
             }
-            Object.Destroy(vfx.gameObject);
             Assert.Greater(alive, 0, name + " spawned nothing");
             LogAssert.NoUnexpectedReceived();
         }
@@ -95,7 +102,6 @@ namespace Wc3Effects.Tests
                 m_Camera.Render();
             }
             Assert.AreEqual(count, vfx.aliveParticleCount);
-            Object.Destroy(vfx.gameObject);
             LogAssert.NoUnexpectedReceived();
         }
     }

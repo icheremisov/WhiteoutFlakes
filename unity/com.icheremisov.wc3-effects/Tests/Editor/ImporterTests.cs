@@ -292,6 +292,10 @@ namespace Wc3Effects.Tests
                             Assert.AreEqual(want[k][c], vfx.GetVector4($"Wc3Color{k}")[c], 1e-6f,
                                 $"{e.name} Wc3Color{k}[{c}]");
                 }
+                // Every emitter's colours reach its own VisualEffect, not a neighbour's.
+                var colors = new[] { data.emitters[i].color0, data.emitters[i].color1, data.emitters[i].color2 };
+                for (var k = 0; k < 3; ++k)
+                    Assert.AreEqual(colors[k], vfx.GetVector4($"Wc3Color{k}"), $"{e.name} Wc3Color{k} vs data");
                 Assert.AreEqual(background, vfx.GetFloat("Wc3GammaB"), Eps, e.name + " Wc3GammaB");
                 Assert.AreEqual(fx.unitScale, vfx.GetFloat("Wc3UnitScale"), 1e-9f, e.name + " Wc3UnitScale");
                 Assert.AreEqual(!e.squirt, vfx.GetBool("Wc3AgeJitter"), e.name + " Wc3AgeJitter");
@@ -479,6 +483,36 @@ namespace Wc3Effects.Tests
             Assert.AreNotSame(a, b);
             Assert.AreEqual("PE2_Blend_World_128", a.GetComponent<VisualEffect>().visualEffectAsset.name);
             Assert.AreEqual("PE2_Additive_World_128", b.GetComponent<VisualEffect>().visualEffectAsset.name);
+            var warnings = AssetImporter.GetImportLog(path).logEntries
+                .Where(e => (e.flags & ImportLogFlags.Warning) != 0).Select(e => e.message).ToList();
+            Assert.IsTrue(warnings.Any(w => w.Contains("renamed Blend_1")),
+                "the rename is reported; got:\n" + string.Join("\n", warnings));
+        }
+
+        [Test]
+        public void EmitterNamedLikeANodeChildStaysApart()
+        {
+            // Hang the emitter Blend from `root`, which already has the FBX node Blend as a child:
+            // the emitter is renamed, so its path finds it and not the node.
+            var dir = CopyFixture("Pe2BlendEffect");
+            var path = FxPath(dir, "Pe2BlendEffect");
+            var text = File.ReadAllText(path);
+            const string was = "\"name\":\"Blend\",\"node\":\"Blend\"";
+            StringAssert.Contains(was, text);
+            File.WriteAllText(path, text.Replace(was, "\"name\":\"Blend\",\"node\":\"root\""));
+            AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+            var prefab = Import(dir, "Pe2BlendEffect");
+            var data = AssetDatabase.LoadAllAssetsAtPath(path).OfType<Wc3EffectData>().Single();
+
+            var go = EmitterOf(prefab.transform, data.emitters[0]);
+            Assert.IsNotNull(go);
+            Assert.AreEqual("root", go.parent.name);
+            Assert.AreEqual("Blend_1", go.name);
+            Assert.IsNotNull(go.GetComponent<Wc3EmitterBinder>(), "the path finds the emitter, not the FBX node");
+            var warnings = AssetImporter.GetImportLog(path).logEntries
+                .Where(e => (e.flags & ImportLogFlags.Warning) != 0).Select(e => e.message).ToList();
+            Assert.IsTrue(warnings.Any(w => w.Contains("renamed Blend_1")),
+                "the rename is reported; got:\n" + string.Join("\n", warnings));
         }
 
         [Test]
