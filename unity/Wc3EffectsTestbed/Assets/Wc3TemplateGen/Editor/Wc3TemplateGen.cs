@@ -15,7 +15,7 @@ using UnityEditor.VFX.UI;
 using UnityEngine;
 using UnityEngine.VFX;
 
-// Dev-time generator of the package's PE2 VFX templates and their Wc3Particle Shader Graph.
+// Dev-time generator of the package's PE2 and ribbon VFX templates and their Wc3Particle Shader Graph.
 // It builds both through the internal VFX Graph and Shader Graph editor API, which this
 // assembly reaches by its name (a friend of both); nothing at import or run time uses it.
 // A rerun writes every asset in place, so the GUIDs in their .meta files stay.
@@ -27,6 +27,8 @@ public static class Wc3TemplateGen
     const string Pe2UpdateHlsl = Package + "/Shaders/Wc3Pe2Update.hlsl";
     const string Pe2HeadHlsl = Package + "/Shaders/Wc3Pe2Head.hlsl";
     const string Pe2TailHlsl = Package + "/Shaders/Wc3Pe2Tail.hlsl";
+    const string RibbonInitHlsl = Package + "/Shaders/Wc3RibbonInit.hlsl";
+    const string RibbonUpdateHlsl = Package + "/Shaders/Wc3RibbonUpdate.hlsl";
     const string ParticleHlsl = Package + "/Shaders/Wc3Particle.hlsl";
     const string ParticleGraph = Package + "/Shaders/Wc3Particle.shadergraph";
     const string VfxFolder = Package + "/VFX";
@@ -39,10 +41,33 @@ public static class Wc3TemplateGen
     public static string TemplatePath(string mode, string space, uint tier) =>
         $"{VfxFolder}/PE2_{mode}_{space}_{tier}.vfx";
 
+    // A ribbon's blend as the exporter names it (GxAlphaName), and the _Wc3Mode each draws with:
+    // Opaque draws as Blend on an opaque material, which keeps only the 4/255 clip (R18).
+    public static readonly string[] RibbonModes = { "Opaque", "AlphaKey", "Blend", "Add", "Modulate", "Modulate2X" };
+    static readonly int[] RibbonShaderModes = { 0, 2, 0, 1, 3, 4 };
+
+    public static string RibbonTemplatePath(string mode, uint tier) => $"{VfxFolder}/Ribbon_{mode}_{tier}.vfx";
+
     [MenuItem("Wc3/Generate PE2 Templates")]
     public static void GenerateAll()
     {
         Generate(from m in Modes from s in Spaces from t in Tiers select (m, s, t));
+    }
+
+    [MenuItem("Wc3/Generate Ribbon Templates")]
+    public static void GenerateRibbons()
+    {
+        Directory.CreateDirectory(FileUtil.GetPhysicalPath(VfxFolder));
+        WriteParticleGraph();
+        var sg = VFXShaderGraphHelpers.LoadShaderGraphAssetAtPath(ParticleGraph);
+        if (sg == null)
+            throw new InvalidOperationException($"{ParticleGraph} has no VFX target");
+        var sgShader = AssetDatabase.LoadAssetAtPath<Shader>(ParticleGraph);
+        for (var m = 0; m < RibbonModes.Length; ++m)
+            foreach (var tier in Tiers)
+                WriteRibbonTemplate(RibbonTemplatePath(RibbonModes[m], tier), RibbonModes[m], RibbonShaderModes[m], tier,
+                    sg, sgShader);
+        AssetDatabase.SaveAssets();
     }
 
     static void Generate(IEnumerable<(string mode, string space, uint tier)> templates)
@@ -435,6 +460,135 @@ VisualEffectResource:
         b.Attribute("color", In(output, "_Wc3Rgb"), position + new Vector2(-250, 0));
         b.Attribute("alpha", In(output, "_Wc3Alpha"), position + new Vector2(-250, 60));
         b.Attribute("texIndex", In(output, "_Wc3Cell"), position + new Vector2(-250, 120));
+        return output;
+    }
+
+    // ---------------------------------------------------------------- Ribbon templates
+
+    // One strip in world space: Wc3Emit spawns a tick's edges (Wc3RibbonInit), Update retires and moves the
+    // older ones (Wc3RibbonUpdate), and the strip output draws each edge's span with the Wc3Particle graph,
+    // u = age / life from texIndex. Everything per tick comes from Wc3RibbonSource as properties.
+    static void WriteRibbonTemplate(string path, string modeName, int mode, uint tier, ShaderGraphVfxAsset sg,
+        Shader sgShader)
+    {
+        File.WriteAllText(FileUtil.GetPhysicalPath(path), EmptyVfx);
+        AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+        var resource = VisualEffectResource.GetResourceAtPath(path);
+        var graph = resource.GetGraph() ?? resource.CreateGraph();
+        var b = new Builder { graph = graph };
+
+        // The contract: static properties (the importer's), then the live ones (Wc3RibbonSource's).
+        b.Exposed("Wc3Texture", typeof(Texture2D), null);
+        b.Exposed("Wc3FlipBook", typeof(Vector2), Vector2.one);
+        b.Exposed("Wc3GammaB", typeof(float), 0f);
+        b.Exposed("Wc3Life", typeof(float), 1f);
+        b.Exposed("Wc3Gravity", typeof(float), 0f);
+        foreach (var name in new[] { "Wc3PrevPos", "Wc3CurrPos" })
+            b.Exposed(name, typeof(Vector3), Vector3.zero);
+        foreach (var name in new[] { "Wc3PrevDir", "Wc3CurrDir" })
+            b.Exposed(name, typeof(Vector3), Vector3.up);
+        foreach (var name in new[] { "Wc3PrevUp", "Wc3CurrUp" })
+            b.Exposed(name, typeof(Vector3), Vector3.left);
+        b.Exposed("Wc3Above", typeof(float), 0f);
+        b.Exposed("Wc3Below", typeof(float), 0f);
+        b.Exposed("Wc3Dt", typeof(float), 0f);
+        b.Exposed("Wc3CarryAtEntry", typeof(float), 0f);
+        b.Exposed("Wc3OoSpan", typeof(float), 1f);
+        b.Exposed("Wc3Count", typeof(int), 0);
+        b.Exposed("Wc3Step", typeof(float), 0f);
+        b.Exposed("Wc3Epoch", typeof(float), 0f);
+        b.Exposed("Wc3Rgb", typeof(Vector3), Vector3.one);
+        b.Exposed("Wc3Alpha", typeof(float), 1f);
+        b.Exposed("Wc3Cell", typeof(float), 0f);
+
+        var emit = Add<VFXBasicEvent>(graph, new Vector2(0, -600));
+        emit.SetSettingValue("eventName", "Wc3Emit");
+
+        // Initialize: one strip of tier edges, in world space.
+        var init = Add<VFXBasicInitialize>(graph, new Vector2(0, -300));
+        emit.LinkTo(init);
+        var data = init.GetData();
+        data.SetSettingValue("dataType", VFXDataParticle.DataType.ParticleStrip);
+        data.SetSettingValue("stripCapacity", 1u);
+        data.SetSettingValue("particlePerStripCount", tier);
+        data.SetSettingValue("boundsMode", BoundsSettingMode.Automatic);
+        init.space = VFXSpace.World;
+
+        var lay = Hlsl(init, RibbonInitHlsl, "Wc3RibbonInit");
+        b.Link("Wc3PrevPos", typeof(Vector3), null, In(lay, "_prevPos"));
+        b.Link("Wc3CurrPos", typeof(Vector3), null, In(lay, "_currPos"));
+        b.Link("Wc3PrevDir", typeof(Vector3), null, In(lay, "_prevDir"));
+        b.Link("Wc3CurrDir", typeof(Vector3), null, In(lay, "_currDir"));
+        b.Link("Wc3PrevUp", typeof(Vector3), null, In(lay, "_prevUp"));
+        b.Link("Wc3CurrUp", typeof(Vector3), null, In(lay, "_currUp"));
+        b.Link("Wc3Above", typeof(float), null, In(lay, "_above"));
+        b.Link("Wc3Below", typeof(float), null, In(lay, "_below"));
+        b.Link("Wc3Dt", typeof(float), null, In(lay, "_dt"));
+        b.Link("Wc3CarryAtEntry", typeof(float), null, In(lay, "_carryAtEntry"));
+        b.Link("Wc3OoSpan", typeof(float), null, In(lay, "_ooSpan"));
+        b.Link("Wc3Count", typeof(int), null, In(lay, "_count"));
+        b.Link("Wc3Gravity", typeof(float), null, In(lay, "_gravity"));
+        b.Link("Wc3Life", typeof(float), null, In(lay, "_life"));
+        b.Link("Wc3Step", typeof(float), null, In(lay, "_step"));
+        b.Link("Wc3Epoch", typeof(float), null, In(lay, "_epoch"));
+
+        // Update: VFX's own aging, reaping and Euler step are off; the block retires and moves.
+        var update = Add<VFXBasicUpdate>(graph, new Vector2(0, 200));
+        init.LinkTo(update);
+        update.SetSettingValue("integration", VFXBasicUpdate.VFXIntegrationMode.None);
+        update.SetSettingValue("angularIntegration", VFXBasicUpdate.VFXIntegrationMode.None);
+        update.SetSettingValue("ageParticles", false);
+        update.SetSettingValue("reapParticles", false);
+        var move = Hlsl(update, RibbonUpdateHlsl, "Wc3RibbonUpdate");
+        b.Link("Wc3Dt", typeof(float), null, In(move, "_dt"));
+        b.Link("Wc3Gravity", typeof(float), null, In(move, "_gravity"));
+        b.Link("Wc3Life", typeof(float), null, In(move, "_life"));
+        b.Link("Wc3Step", typeof(float), null, In(move, "_step"));
+        b.Link("Wc3Epoch", typeof(float), null, In(move, "_epoch"));
+
+        StripOutput(b, update, new Vector2(0, 700), modeName, mode, sg, sgShader);
+
+        b.FinishNodes();
+        resource.WriteAssetWithSubAssets();
+        AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+    }
+
+    static VFXComposedParticleStripOutput StripOutput(Builder b, VFXBasicUpdate update, Vector2 position,
+        string modeName, int mode, ShaderGraphVfxAsset sg, Shader sgShader)
+    {
+        var output = ScriptableObject.CreateInstance<VFXComposedParticleStripOutput>();
+        // A quad per edge pair; u along the strip is ours (texCoord), v runs bottom (0) to top (1).
+        var topology = new ParticleTopologyQuadStrip();
+        typeof(ParticleTopologyQuadStrip).GetField("tilingMode", BindingFlags.Instance | BindingFlags.NonPublic)
+            .SetValue(topology, VFXAbstractParticleOutput.StripTilingMode.Custom);
+        output.SetSettingValue("m_Topology", topology);
+        output.position = position;
+        b.graph.AddChild(output);
+        update.LinkTo(output);
+        output.SetSettingValue("shaderGraph", sg);
+
+        var opaque = modeName == "Opaque" || modeName == "AlphaKey";
+        var material = new Material(sgShader);
+        material.SetFloat("_Surface", opaque ? 0f : 1f);
+        material.SetFloat("_Blend", mode switch { 1 => 2f, 3 or 4 => 3f, _ => 0f });
+        material.SetFloat("_AlphaClip", 0f);
+        material.SetFloat("_Cull", 0f);
+        material.SetFloat("_ZWriteControl", 0f);
+        material.SetFloat("_CastShadows", 0f);
+        material.SetFloat("_Wc3Mode", mode);
+        material.renderQueue = (int)(opaque ? UnityEngine.Rendering.RenderQueue.Geometry : UnityEngine.Rendering.RenderQueue.Transparent);
+        ((VFXMaterialSerializedSettings)output.GetSettingValue("materialSettings")).SyncFromMaterial(material);
+        UnityEngine.Object.DestroyImmediate(material);
+        output.Invalidate(VFXModel.InvalidationCause.kSettingChanged);
+
+        b.Attribute("texIndex", In(output, "texCoord"), position + new Vector2(-250, -60));
+        In(output, "_Wc3Mode").value = (float)mode;
+        b.Link("Wc3Texture", typeof(Texture2D), null, In(output, "_Wc3MainTex"));
+        b.Link("Wc3FlipBook", typeof(Vector2), null, In(output, "_Wc3Flip"));
+        b.Link("Wc3GammaB", typeof(float), null, In(output, "_Wc3GammaB"));
+        b.Link("Wc3Rgb", typeof(Vector3), null, In(output, "_Wc3Rgb"));
+        b.Link("Wc3Alpha", typeof(float), null, In(output, "_Wc3Alpha"));
+        b.Link("Wc3Cell", typeof(float), null, In(output, "_Wc3Cell"));
         return output;
     }
 }
