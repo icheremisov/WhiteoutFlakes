@@ -1,4 +1,4 @@
-# WC3 Effects (stages 1-3)
+# WC3 Effects (stages 1-4)
 
 Imports Warcraft III effect models exported by WhiteoutFlakes (`.wc3fx` + FBX + PNGs) as prefabs
 with one URP renderer per WC3 layer, baked animation clips and a `Wc3EffectPlayer`.
@@ -6,7 +6,6 @@ with one URP renderer per WC3 layer, baked animation clips and a `Wc3EffectPlaye
 Stage 1 limitations:
 
 - Needs a Linear colour space and URP.
-- Ribbons, PE1 (model particles) and events (SPN/SPL/UBR/SND) are not exported yet; they are listed in `report.txt`.
 - Fog is not applied; UNFOGGED is exported but ignored.
 - There is no DepthOnly/DepthNormals pass, so opaque layers do not reach the depth texture, SSAO or soft particles.
 - Mod2X needs an HDR colour target (values > 1).
@@ -98,3 +97,42 @@ For developers:
   `python3 scripts/unity_frame_compare.py --stats --viewer <dir> --unity <dir> --out report.html`.
   `Wc3CaptureRunner.Capture` enters Play Mode for effects with emitters, so run Unity with `-batchmode`
   but without `-nographics` or `-quit`; it exits by itself.
+
+## PE1 model particles and events (Модельные частицы PE1 и события)
+
+Stage 4 (`.wc3fx` schema 4) exports ParticleEmitter1 and event objects, and each model they spawn as a
+child package of its own: `children/<Key>/<Key>.wc3fx` beside the root package, imported before it.
+
+PE1 (`Wc3ModelSpawner`, one child GameObject per PE1 that names a model, on its node):
+
+- Simulated on the CPU as the viewer's `ChildModelEmitter`, draw for draw: the same xorshift stream and
+  seeds (`Wc3EffectPlayer.seed`, 0 by default, is the export reference's seed 0), the same emit, age and
+  move order, the pool's capacity and its random reset. `Pe1Tests` hold the alive count to the reference
+  step by step.
+- Each live particle carries an instance of the child prefab at the scene root: at the particle's
+  position, unrotated, scale 1, playing its first sequence (no Birth to Stand) on its owner's clock.
+  The particle's death destroys it with everything it spawned.
+- Caps, as in the viewer: an effect 3 levels deep spawns no models (its particles still run), and one
+  root effect keeps at most 256 PE1 models alive (`Pe1Instances`). The viewer counts 256 per scene;
+  here it is per root effect, so many effects in a scene can hold more in total.
+- `Release()` stops emission and waits for the particles, at most their longest life + 0.5 s.
+- The export's budget (`pe1Budget` in `.wc3fx`, lines in `report.txt`) reports a spawner above 64 live
+  children and a tree that reaches either cap.
+
+Events (`Wc3EffectPlayer.EventFired`, and `OnWc3Event(Wc3EffectEvent)` sent to the effect's GameObject):
+
+- Fired when the clip's clock crosses a key, as the viewer's event pool counts them: whole ms, a loop's
+  end is its start, the first step after a change of sequence takes a key at 0. An event on a global
+  sequence runs on that clock. An SND fires once a step however many keys it crossed; an unknown kind
+  never fires.
+- SPN with a row in SpawnData.slk spawns its model's package where the event's node is (position and
+  rotation, scale 1). It plays its first sequence on this effect's clock and goes after that sequence's
+  length (1 s when it has none), as the viewer's `SpnSpawner` keeps it. It also goes with this effect:
+  the viewer removes an actor's SPN spawns with the actor.
+- SPL, UBR, FPT and SND are signals only: Unity draws no splat or footprint and plays no sound. The game
+  does that from the event (`Kind`, `Id`, `Node`).
+
+Known limits: a child spawned mid-step starts its clock at 0, where the viewer may already have moved it
+by part of the step; a parent's visibility does not hide its PE1 children; the node's world scale applies
+to the particles' velocity, which matters only if a node above them is scaled.
+
