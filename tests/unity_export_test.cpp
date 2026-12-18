@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "cli/cli_options.h"
+#include "export/unity/unity_batch.h"
 #include "export/unity/unity_children.h"
 #include "export/unity/unity_clips.h"
 #include "export/unity/unity_curves.h"
@@ -4178,4 +4179,48 @@ TEST_CASE("child packages: chains, duplicates, cycles, MDL, missing and stale", 
     REQUIRE(again.ok);
     CHECK(again.children.size() == 4);
     CHECK(fs::exists(temp.path / "children" / "Mine" / "notes.txt"));
+}
+
+TEST_CASE("batch: the list file, the folders and the summary", "[unity][batch]") {
+    TempDir temp;
+    fs::create_directories(temp.path / "lists");
+    const fs::path list = temp.path / "lists" / "effects.txt";
+    std::ofstream(list, std::ios::binary) << "\xEF\xBB\xBF# effects for the hero\r\n"
+                                          << "  a/Fire.mdx  \r\n"
+                                          << "\r\n"
+                                          << "# a second comment\n"
+                                          << "b/fire.mdl\n"
+                                          << io::PathToUtf8(temp.path / "Ice.mdx") << "\n";
+    std::string error;
+    const std::vector<fs::path> models = ReadUnityExportList(list, error);
+    CHECK(error.empty());
+    REQUIRE(models.size() == 3);
+    CHECK(models[0] == temp.path / "lists" / "a/Fire.mdx");
+    CHECK(models[1] == temp.path / "lists" / "b/fire.mdl");
+    CHECK(models[2] == temp.path / "Ice.mdx");
+    CHECK(ReadUnityExportList(temp.path / "missing.txt", error).empty());
+    CHECK_FALSE(error.empty());
+
+    const fs::path out = temp.path / "out";
+    CHECK(UnityBatchFolders(out, {fs::path("x/Fire.mdx")}) == std::vector<fs::path>{out});
+    CHECK(UnityBatchFolders(out, models) == std::vector<fs::path>{out / "Fire", out / "fire_2", out / "Ice"});
+    CHECK(UnityBatchSummary(2, 1) == "[unity] 2 exported, 1 failed");
+
+    // The CLI: positionals and the list, in the order given.
+    const std::string listArg = io::PathToUtf8(list);
+    const cli::ParseResult parsed = cli::Parse(std::vector<std::string>{
+        "first.mdx", "--export-unity", io::PathToUtf8(out), "--export-unity-list", listArg, "--unity-reference"});
+    REQUIRE_FALSE(parsed.exitCode.has_value());
+    CHECK(cli::SelectRunMode(parsed.options) == cli::RunMode::ExportUnity);
+    CHECK(parsed.options.model == fs::path("first.mdx"));
+    CHECK(parsed.options.extraModels == models);
+    CHECK(parsed.options.convert.unity.reference);
+    const cli::ParseResult listOnly = cli::Parse(std::vector<std::string>{"--export-unity-list", listArg});
+    REQUIRE_FALSE(listOnly.exitCode.has_value());
+    CHECK(listOnly.options.model == models[0]);
+    CHECK(listOnly.options.extraModels.size() == 2);
+    const cli::ParseResult missing =
+        cli::Parse(std::vector<std::string>{"--export-unity-list", io::PathToUtf8(temp.path / "missing.txt")});
+    REQUIRE(missing.exitCode.has_value());
+    CHECK(*missing.exitCode == 1);
 }

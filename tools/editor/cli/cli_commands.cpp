@@ -9,6 +9,7 @@
 #include "edit/edit_document.h"
 #include "edit/viewport_profile.h"
 #include "export/model_export_service.h"
+#include "export/unity/unity_batch.h"
 #include "features/game_features.h"
 #include "features/sc2_animation_files.h"
 #include "ini_file.h"
@@ -200,6 +201,42 @@ i32 ListClips(ViewerApp& app) {
     for (usize i = 0; i < names.size(); ++i)
         std::printf("[clips]   [%zu] %s\n", i, names[i].c_str());
     return names.empty() ? 1 : 0;
+}
+
+// `--export-unity` with several models (R31): each tab into its own folder
+// under the one named, a summary line, and false when any did not make it.
+bool ExportUnityBatch(ViewerApp& app, const CliOptions& options) {
+    std::vector<fs::path> requested;
+    if (!options.model.empty())
+        requested.push_back(options.model);
+    requested.insert(requested.end(), options.extraModels.begin(), options.extraModels.end());
+    const std::vector<fs::path> folders =
+        tools::unity_export::UnityBatchFolders(options.convert.unityPath, requested);
+    const auto same = [](const fs::path& a, const fs::path& b) {
+        if (a == b)
+            return true;
+        std::error_code ea, eb;
+        const fs::path ca = fs::weakly_canonical(a, ea), cb = fs::weakly_canonical(b, eb);
+        return !ea && !eb && ca == cb;
+    };
+    int exported = 0, failed = 0;
+    for (usize k = 0; k < requested.size(); ++k) {
+        i32 tab = -1;
+        for (i32 i = 0; i < app.Documents().Count() && tab < 0; ++i)
+            if (same(app.Documents().At(i)->state.modelPath, requested[k]))
+                tab = i;
+        if (tab < 0) {
+            std::fprintf(stderr, "[unity] %s: not loaded\n", io::PathToUtf8(requested[k]).c_str());
+            ++failed;
+            continue;
+        }
+        app.ActivateDocument(tab);
+        const ExportOutcome outcome = app.Exports().ExportUnity(folders[k], options.convert.unity);
+        LogOutcome("Export Unity", outcome);
+        ++(outcome.ok ? exported : failed);
+    }
+    std::printf("%s\n", tools::unity_export::UnityBatchSummary(exported, failed).c_str());
+    return failed == 0;
 }
 
 // The conversions read the parsed model the load produced and the content
@@ -564,13 +601,18 @@ i32 RunViewer(renderer::RenderService& renderer, renderer::SceneManager& scene,
     case RunMode::ExportGltf:
     case RunMode::ExportObj:
     case RunMode::ExportFbx:
-    case RunMode::ExportUnity:
     case RunMode::ExportPrint:
     case RunMode::SaveM3:
     case RunMode::SaveMdx:
     case RunMode::CommitMdx:
     case RunMode::CommitM3: {
         const bool ok = Convert(app, options.convert, mode);
+        app.Close();
+        return ok ? 0 : 1;
+    }
+    case RunMode::ExportUnity: {
+        const bool ok =
+            options.extraModels.empty() ? Convert(app, options.convert, mode) : ExportUnityBatch(app, options);
         app.Close();
         return ok ? 0 : 1;
     }

@@ -1,6 +1,7 @@
 #include "cli/cli_options.h"
 
 #include "backend_names.h"
+#include "export/unity/unity_batch.h"
 #include "features/d3_visual_slots.h"
 #include "io/wem/wem_profiles.h"
 #include "whiteout/flakes/util/path_utf8.h"
@@ -613,6 +614,26 @@ constexpr std::array kOptions = {
     Option{"--export-unity", "", "s", Group::Conversion, "<dir>",
         "write it as a Unity package (.fbx, .wc3fx, textures/) into the folder, and exit",
         ROW_PATH(convert.unityPath)},
+    Option{"--export-unity-list", "", "s", Group::Conversion, "<file>",
+        "with --export-unity: the models to export, one path per line (# comments; relative to the list); "
+        "several models each go to <dir>/<stem>/",
+        [](CliOptions& o, Values v, std::vector<std::string>&) {
+            std::string error;
+            const std::vector<std::filesystem::path> models =
+                tools::unity_export::ReadUnityExportList(Path(v[0]), error);
+            if (!error.empty())
+                return Fail(1, error + "\n");
+            for (const std::filesystem::path& model : models) {
+                if (o.model.empty())
+                    o.model = model;
+                else
+                    o.extraModels.push_back(model);
+            }
+            return Status{};
+        }},
+    Option{"--unity-reference", "", "", Group::Conversion, "",
+        "with --export-unity: also write <stem>.reference.json (8 seeds), for each child package too",
+        ROW_FLAG(convert.unity.reference)},
     Option{"--unity-scale", "", "f", Group::Conversion, "<f>",
         "Unity metres per Warcraft III unit (default 1/128)", ROW_FLOAT(convert.unity.unitScale)},
     Option{"--unity-rot-tol", "", "f", Group::Conversion, "<deg>",

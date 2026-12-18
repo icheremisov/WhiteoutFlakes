@@ -761,7 +761,8 @@ endforeach()
 # (tests/data/viewer_cli_characterisation.txt), the run-mode precedence and
 # the generated help.
 wdx_add_test(viewer_cli_options_test viewer_cli_options_test.cpp
-             "${WhiteoutFlakes_SOURCE_DIR}/tools/editor/cli/cli_options.cpp")
+             "${WhiteoutFlakes_SOURCE_DIR}/tools/editor/cli/cli_options.cpp"
+             "${WhiteoutFlakes_SOURCE_DIR}/tools/editor/export/unity/unity_batch.cpp")
 target_include_directories(viewer_cli_options_test PRIVATE
                            "${WhiteoutFlakes_SOURCE_DIR}/tools/editor"
                            "${WhiteoutFlakes_SOURCE_DIR}/tools/common")
@@ -971,7 +972,7 @@ set(WDX_CONVERT_HEADERS
     m2_corn_lanes.h m2_corn_writer.h m3_export.h mdx_export.h sc2_corn_build.h sc2_corn_lanes.h
     sc2_corn_reads.h sc2_corn_sheet.h sc2_corn_writer.h sc2_pbr_export.h sc2_ribbon_writer.h
     texture_codec.h texture_io.h wc3_attachment_names.h wc3_to_sc2_export.h
-    unity/unity_children.h unity/unity_clips.h unity/unity_curves.h unity/unity_export.h unity/unity_gamma.h
+    unity/unity_batch.h unity/unity_children.h unity/unity_clips.h unity/unity_curves.h unity/unity_export.h unity/unity_gamma.h
     unity/unity_emitters.h unity/unity_events.h unity/unity_materials.h unity/unity_nodes.h unity/unity_particle_sim.h unity/unity_pe1.h unity/unity_pe1_sim.h unity/unity_report.h
     unity/unity_space.h)
 if(WDX_ENABLE_M3)
