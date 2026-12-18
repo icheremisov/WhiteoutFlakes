@@ -11,6 +11,7 @@
 #include "export/unity/unity_clips.h"
 #include "export/unity/unity_curves.h"
 #include "export/unity/unity_emitters.h"
+#include "export/unity/unity_events.h"
 #include "export/unity/unity_export.h"
 #include "export/unity/unity_gamma.h"
 #include "export/unity/unity_materials.h"
@@ -30,6 +31,7 @@
 #include "renderer/bls/bls_frame.h"
 #include "renderer/bls/bls_mat_params.h"
 #include "renderer/camera.h"
+#include "renderer/effects/event_crossing.h"
 #include "renderer/particle/base/child_model_emitter.h"
 #include "renderer/particle/base/particle2_emitter.h"
 #include "renderer/particle/base/particle_squirt.h"
@@ -3946,4 +3948,146 @@ TEST_CASE("pe1 budget, reference file and tree caps", "[unity][pe1]") {
     CHECK(line("budget PE1 Storm: peak 80 children above 64"));
     CHECK(line("budget PE1 tree: 320 instances above the viewer's cap of 256: both stop spawning there"));
     CHECK(line("budget PE1 tree: depth 4 above the viewer's cap of 3: nothing spawns below it"));
+}
+
+namespace {
+
+std::vector<u32> KeysOf(const json::Value& keys) {
+    std::vector<u32> out;
+    for (std::size_t i = 0; i < keys.size(); ++i)
+        out.push_back(static_cast<u32>(keys.at(i).asNumber()));
+    return out;
+}
+
+/// What `Wc3EffectPlayer` does for one event on the clip clock (R27): the clip's
+/// keys in ms from its start, the window `[0, length]`, the cursor one short of
+/// the window after a clip change.
+struct PlayerEventCursor {
+    i32 last = -1; // the window's start, 0, less one: a key on the clip's first ms fires
+    i32 Tick(const std::vector<u32>& keys, i32 frame, i32 hi) {
+        const i32 n = renderer::effects::CrossedKeyCount(keys, last, frame, 0, hi);
+        last = frame;
+        return n;
+    }
+};
+
+} // namespace
+
+TEST_CASE("events: kinds, keys per clip, SPN models and report", "[unity][events]") {
+    TempDir temp;
+    Exported e(uf::EventEffect());
+    e.provider.files["Textures\\Quad.blp"] = uf::SolidPng();
+    e.provider.files["Splats\\SpawnData.slk"] = uf::SpawnDataSlk();
+    const UnityExportResult result = Export(e, temp.path);
+    INFO(result.error);
+    REQUIRE(result.ok);
+    const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value& events = doc.arrayOf("events");
+    REQUIRE(events.size() == 7);
+
+    const json::Value& spn = events.at(0);
+    CHECK(spn.stringOf("kind") == "SPN");
+    CHECK(spn.stringOf("id") == "EBlood");
+    CHECK(spn.stringOf("node") == "SPNxEBlood");
+    CHECK(spn.numberOf("global") == -1);
+    // SpawnData.slk's id matched with its case ignored, `.mdl` read as `.mdx`.
+    CHECK(spn.stringOf("model") == "Objects\\Spawnmodels\\Blood\\Blood.mdx");
+    REQUIRE(spn.arrayOf("sequences").size() == 3);
+    CHECK(KeysOf(spn.arrayOf("sequences").at(0)) == std::vector<u32>{0, 200, 333});
+    CHECK(KeysOf(spn.arrayOf("sequences").at(1)) == std::vector<u32>{0, 567, 1000});
+    CHECK(KeysOf(spn.arrayOf("sequences").at(2)) == std::vector<u32>{0});
+
+    const json::Value& snd = events.at(1);
+    CHECK(snd.stringOf("kind") == "SND");
+    CHECK(KeysOf(snd.arrayOf("sequences").at(1)) == std::vector<u32>{167, 167});
+
+    const json::Value& spl = events.at(2);
+    CHECK(spl.stringOf("kind") == "SPL");
+    CHECK(spl.numberOf("global") == 0);
+    CHECK(spl.arrayOf("sequences").size() == 0);
+    CHECK(KeysOf(spl.arrayOf("globalKeys")) == std::vector<u32>{0, 250, 499});
+
+    CHECK(events.at(5).stringOf("kind") == "unknown");
+    CHECK(events.at(6).find("model") == nullptr);
+
+    const std::vector<std::string>& r = result.report;
+    const auto has = [&](const std::string& line) { return std::find(r.begin(), r.end(), line) != r.end(); };
+    CHECK(has("event FPTxStep: no key in the exported clips: it never fires"));
+    CHECK(has("event UBRxScar: no key in the exported clips: it never fires"));
+    CHECK(has("event XYZxWhat: unknown kind: neither the viewer nor Unity fires it"));
+    CHECK(has("event SPNxNope: SPN id 'Nope' is not in SpawnData.slk: the viewer spawns nothing, nor does Unity"));
+    CHECK(has("event SNDxFoot: SND Foot: a signal only, Unity plays no sound (Wc3EffectPlayer.EventFired)"));
+    CHECK(has("event SPLxBlot: SPL Blot: a signal only, Unity draws no splat (Wc3EffectPlayer.EventFired)"));
+    CHECK(std::none_of(r.begin(), r.end(), [](const std::string& line) {
+        return line.find("not exported in stage 1") != std::string::npos;
+    }));
+
+    // A kept clip list drops the others' keys.
+    TempDir picked;
+    UnityExportOptions options;
+    options.clips = {ClipPick{0, false}, ClipPick{2, false}};
+    Exported e2(uf::EventEffect());
+    e2.provider.files["Textures\\Quad.blp"] = uf::SolidPng();
+    REQUIRE(Export(e2, picked.path, options).ok);
+    const json::Value doc2 = ReadJson(picked.path / "quad.wc3fx");
+    REQUIRE(doc2.arrayOf("events").at(0).arrayOf("sequences").size() == 1);
+    CHECK(KeysOf(doc2.arrayOf("events").at(0).arrayOf("sequences").at(0)) == std::vector<u32>{0, 567, 1000});
+    // No SpawnData.slk: said once.
+    const auto& r2 = Export(e2, picked.path, options).report;
+    CHECK(std::count(r2.begin(), r2.end(),
+                     std::string("events SpawnData.slk: unreadable: no SPN spawns a model, the viewer's events need "
+                                 "the same table")) == 1);
+}
+
+TEST_CASE("events: the player's firing equals the viewer's on every clip and clock", "[unity][events]") {
+    Exported e(uf::EventEffect());
+    UnityNodeTable table;
+    UnityReport report;
+    const std::vector<UnityEvent> events = BuildEvents(e.adapter, table, nullptr, report);
+    const auto configs = e.adapter.GetEventObjects();
+    const mdx::Model& model = e.adapter.SourceModel();
+    std::mt19937 rng(7);
+    std::uniform_int_distribution<i32> step(0, 90);
+
+    for (usize i = 0; i < configs.size(); ++i) {
+        if (configs[i].kind == renderer::model::EventObjectConfig::Kind::Unknown)
+            continue;
+        INFO(configs[i].name);
+        if (events[i].global >= 0) {
+            const i32 dur = static_cast<i32>(model.globalSequences[events[i].global]);
+            i32 viewerLast = -1, playerLast = -1;
+            i32 clock = 0;
+            for (int k = 0; k < 3000; ++k) {
+                clock += step(rng);
+                const i32 frame = clock % dur;
+                const i32 viewer = renderer::effects::CrossedKeyCount(configs[i].eventTrackTimes, viewerLast, frame, 0, dur - 1);
+                const i32 player = renderer::effects::CrossedKeyCount(events[i].globalKeys, playerLast, frame, 0, dur - 1);
+                viewerLast = playerLast = frame;
+                REQUIRE(viewer == player);
+            }
+            continue;
+        }
+        for (usize q = 0; q < model.sequences.size(); ++q) {
+            const mdx::Sequence& seq = model.sequences[q];
+            const i32 start = static_cast<i32>(seq.intervalStart), end = static_cast<i32>(seq.intervalEnd);
+            const i32 len = end - start;
+            i32 viewerLast = start - 1;
+            PlayerEventCursor player;
+            i32 t = 0;
+            i32 fired = 0;
+            for (int k = 0; k < 2000; ++k) {
+                t += step(rng);
+                // As `WindowSequence` loops a clip: the window's start plus the time past it, modulo its length.
+                const i32 rel = t % len;
+                const i32 viewer =
+                    renderer::effects::CrossedKeyCount(configs[i].eventTrackTimes, viewerLast, start + rel, start, end);
+                viewerLast = start + rel;
+                const i32 mine = player.Tick(events[i].sequences[q], rel, len);
+                REQUIRE(viewer == mine);
+                fired += mine;
+            }
+            if (!events[i].sequences[q].empty())
+                CHECK(fired > 0);
+        }
+    }
 }

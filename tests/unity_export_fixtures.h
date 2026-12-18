@@ -11,6 +11,7 @@
 #include <whiteout/textures/texture.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <map>
 #include <string>
@@ -21,7 +22,8 @@ namespace unity_fixtures {
 using namespace whiteout;
 using namespace whiteout::flakes;
 
-/// Serves named files from memory as PNGs; anything else is missing.
+/// Serves named files from memory: a model or a table as what its path says,
+/// anything else as a PNG; a name it does not hold is missing.
 class MemoryProvider final : public io::IContentProvider {
 public:
     std::map<std::string, std::vector<u8>> files;
@@ -31,7 +33,10 @@ public:
         if (const auto it = files.find(ref.path); it != files.end()) {
             result.data = it->second;
             result.ok = true;
-            result.actualExt = ".png";
+            std::string ext = ref.path.size() >= 4 ? ref.path.substr(ref.path.size() - 4) : std::string();
+            for (char& c : ext)
+                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            result.actualExt = ext == ".mdx" || ext == ".mdl" || ext == ".slk" ? ext : ".png";
         }
         done(std::move(result));
         return ++next_;
@@ -1140,6 +1145,59 @@ inline mdx::Model Pe1Effect() {
     model.pivotPoints = {Vector3f{0, 0, 0}, Vector3f{10, 20, 5}, Vector3f{-15, 0, 10}, Vector3f{14, 26, 30},
                          Vector3f{-20, 4, 12}, Vector3f{0, 0, 40}};
     return model;
+}
+
+inline mdx::EventObject FixtureEvent(const char* name, u32 objectId, u32 parentId, std::vector<u32> keys,
+                                     u32 globalSequenceId = 0xFFFFFFFFu) {
+    mdx::EventObject ev;
+    ev.node.name = name;
+    ev.node.objectId = objectId;
+    ev.node.parentId = parentId;
+    ev.node.type = mdx::Node::NodeType::EventObject;
+    ev.globalSequenceId = globalSequenceId;
+    ev.eventTrackTimes = std::move(keys);
+    return ev;
+}
+
+/// QuadEffect (Birth 0-333, Stand 333-1333, Death 1333-2000) with global sequence 0
+/// and event nodes named as the game names them (kind, a separator, the id)
+/// (500 ms); under the root:
+///   - `SPNxEBlood` (1): keys on Birth's first ms, inside Birth, on the shared edge
+///     of Birth and Stand, inside Stand, on the shared edge of Stand and Death, and
+///     past every clip;
+///   - `SNDxFoot` (2): two keys on the same ms of Stand;
+///   - `SPLxBlot` (3) on the global sequence: on 0, inside, on its last ms and past
+///     its end;
+///   - `FPTxStep` (4) with no keys; `UBRxScar` (5) keyed past every clip;
+///   - `XYZxWhat` (6), a kind the viewer does not know, keyed in Stand;
+///   - `SPNxNope` (7), an id SpawnData.slk lacks.
+inline mdx::Model EventEffect() {
+    mdx::Model model = QuadEffect();
+    model.globalSequences = {500};
+    model.eventObjects.push_back(FixtureEvent("SPNxEBlood", 1, 0, {0, 200, 333, 900, 1333, 2100}));
+    model.eventObjects.push_back(FixtureEvent("SNDxFoot", 2, 0, {500, 500}));
+    model.eventObjects.push_back(FixtureEvent("SPLxBlot", 3, 0, {0, 250, 499, 600}, 0));
+    model.eventObjects.push_back(FixtureEvent("FPTxStep", 4, 0, {}));
+    model.eventObjects.push_back(FixtureEvent("UBRxScar", 5, 0, {2500}));
+    model.eventObjects.push_back(FixtureEvent("XYZxWhat", 6, 0, {400}));
+    model.eventObjects.push_back(FixtureEvent("SPNxNope", 7, 0, {700}));
+    model.pivotPoints = {Vector3f{0, 0, 0},  Vector3f{5, 0, 0},  Vector3f{0, 5, 0},  Vector3f{0, 0, 5},
+                         Vector3f{1, 1, 1},  Vector3f{2, 2, 2},  Vector3f{3, 3, 3},  Vector3f{4, 4, 4}};
+    return model;
+}
+
+/// `Splats\SpawnData.slk` as the game writes it: the id in column 1, the model in
+/// the `Model` column, `.mdl` paths. `EBlood`'s id in a different case.
+inline std::vector<u8> SpawnDataSlk() {
+    const std::string text = "ID;PWXL;N;E\r\n"
+                             "C;Y1;X1;K\"Name\"\r\n"
+                             "C;X2;K\"Model\"\r\n"
+                             "C;Y2;X1;K\"eblood\"\r\n"
+                             "C;X2;K\"Objects\\Spawnmodels\\Blood\\Blood.mdl\"\r\n"
+                             "C;Y3;X1;K\"Other\"\r\n"
+                             "C;X2;K\"Objects\\Other.mdx\"\r\n"
+                             "E\r\n";
+    return std::vector<u8>(text.begin(), text.end());
 }
 
 } // namespace unity_fixtures

@@ -1,6 +1,7 @@
 #include "unity_export.h"
 #include "unity_clips.h"
 #include "unity_emitters.h"
+#include "unity_events.h"
 #include "unity_materials.h"
 #include "unity_nodes.h"
 #include "unity_particle_sim.h"
@@ -105,12 +106,6 @@ u64 PngTexelBytes(const std::vector<u8>& png) {
         return (u32{png[at]} << 24) | (u32{png[at + 1]} << 16) | (u32{png[at + 2]} << 8) | u32{png[at + 3]};
     };
     return u64{be32(16)} * be32(20) * 4;
-}
-
-/// Events are not exported yet; each node says so.
-void ReportUnexportedNodes(const mdx::Model& model, UnityReport& report) {
-    for (const auto& event : model.eventObjects)
-        report.Add("node", "event " + event.node.name, "not exported in stage 1");
 }
 
 /// `mode` of a node's billboard, in the renderer's order (`BillboardStack`,
@@ -247,7 +242,6 @@ UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityEx
     }
 
     UnityReport report;
-    ReportUnexportedNodes(adapter->SourceModel(), report);
 
     // The FBX carries the bind pose: every clip is dropped before it is written.
     ConversionReport conversion;
@@ -412,6 +406,8 @@ UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityEx
     const Pe1ReferenceSet pe1Reference = SimulatePe1Reference(*adapter, pe1, space, options.reference ? 8 : 1, options);
     doc.set("pe1", Pe1Json(pe1));
     ReportPe1Budget(pe1, pe1Reference, {}, report, doc);
+    std::vector<UnityEvent> events = BuildEvents(*adapter, nodeTable, subject.provider, report, options);
+    doc.set("events", EventsJson(events));
     doc.set("cameras", CamerasJson(source, const_cast<io::MdxModelAdapter*>(adapter)->GetCameraPresets(), space, report));
     json::Value lines = json::Value::array();
     std::string reportText;
