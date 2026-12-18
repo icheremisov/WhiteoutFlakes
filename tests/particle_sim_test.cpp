@@ -1076,3 +1076,16 @@ TEST_CASE("squirt edge matches actor_eval", "[particle][squirt]") {
     REQUIRE(first.valid);
     REQUIRE(first.lastRate == 5.0f);
 }
+
+TEST_CASE("squirt edge is strictly above 0.02, from at most 0.02", "[particle][squirt]") {
+    const f32 above = std::nextafter(kWc3SquirtEdgeRate, 1.0f);
+    const auto fires = [](f32 from, f32 to) {
+        SquirtEdgeState st;
+        SquirtEdge(from, st);
+        return SquirtEdge(to, st);
+    };
+    CHECK_FALSE(fires(0.0f, kWc3SquirtEdgeRate)); // reaching 0.02 is not rising through it
+    CHECK(fires(0.0f, above));
+    CHECK(fires(kWc3SquirtEdgeRate, above)); // from exactly 0.02 still counts as below
+    CHECK_FALSE(fires(above, 5.0f));          // already above
+}
