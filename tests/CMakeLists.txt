@@ -972,7 +972,7 @@ set(WDX_CONVERT_HEADERS
     sc2_corn_reads.h sc2_corn_sheet.h sc2_corn_writer.h sc2_pbr_export.h sc2_ribbon_writer.h
     texture_codec.h texture_io.h wc3_attachment_names.h wc3_to_sc2_export.h
     unity/unity_clips.h unity/unity_curves.h unity/unity_export.h unity/unity_gamma.h
-    unity/unity_emitters.h unity/unity_materials.h unity/unity_nodes.h unity/unity_particle_sim.h unity/unity_report.h
+    unity/unity_emitters.h unity/unity_materials.h unity/unity_nodes.h unity/unity_particle_sim.h unity/unity_pe1.h unity/unity_pe1_sim.h unity/unity_report.h
     unity/unity_space.h)
 if(WDX_ENABLE_M3)
     list(APPEND WDX_CONVERT_HEADERS m3_save.h)

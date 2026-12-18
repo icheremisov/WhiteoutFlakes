@@ -2247,6 +2247,8 @@ add_library(WhiteoutFlakesConvert STATIC
     tools/editor/export/unity/unity_materials.cpp
     tools/editor/export/unity/unity_nodes.cpp
     tools/editor/export/unity/unity_particle_sim.cpp
+    tools/editor/export/unity/unity_pe1.cpp
+    tools/editor/export/unity/unity_pe1_sim.cpp
     tools/editor/export/unity/unity_report.cpp
     tools/editor/export/unity/unity_ribbon_sim.cpp
     tools/editor/export/unity/unity_ribbons.cpp

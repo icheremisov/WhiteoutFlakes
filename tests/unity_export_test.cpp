@@ -16,6 +16,8 @@
 #include "export/unity/unity_materials.h"
 #include "export/unity/unity_nodes.h"
 #include "export/unity/unity_particle_sim.h"
+#include "export/unity/unity_pe1.h"
+#include "export/unity/unity_pe1_sim.h"
 #include "export/unity/unity_report.h"
 #include "export/unity/unity_ribbon_sim.h"
 #include "export/unity/unity_ribbons.h"
@@ -28,6 +30,7 @@
 #include "renderer/bls/bls_frame.h"
 #include "renderer/bls/bls_mat_params.h"
 #include "renderer/camera.h"
+#include "renderer/particle/base/child_model_emitter.h"
 #include "renderer/particle/base/particle2_emitter.h"
 #include "renderer/particle/base/particle_squirt.h"
 #include "renderer/particle/base/rnd_seed.h"
@@ -40,6 +43,7 @@
 #include "renderer/ribbon/ribbon_frame_state.h"
 #include "unity_curve_eval.h"
 #include "unity_export_fixtures.h"
+#include "unity_pe1_eval.h"
 #include "unity_pe2_eval.h"
 #include "unity_ribbon_eval.h"
 
@@ -218,7 +222,7 @@ TEST_CASE("package has fbx, wc3fx, png and report", "[unity]") {
     CHECK(PngsIn(temp.path / "textures") == std::vector<std::string>{"Quad.png"});
 
     const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
-    CHECK(doc.u32Of("schemaVersion") == 3);
+    CHECK(doc.u32Of("schemaVersion") == 4);
     CHECK(doc.stringOf("generator") == "WhiteoutFlakes");
     CHECK(doc.f32Of("unitScale") == Approx(1.0 / 128.0));
     for (const char* key :
@@ -319,7 +323,7 @@ TEST_CASE("animated tracks stay out of the fbx", "[unity]") {
     }
 }
 
-TEST_CASE("report no longer lists PE2 as unexported", "[unity]") {
+TEST_CASE("report no longer lists PE2 or PE1 as unexported", "[unity]") {
     TempDir temp;
     mdx::Model model = uf::QuadEffectWithEmitters();
     mdx::ParticleEmitter pe1;
@@ -338,13 +342,18 @@ TEST_CASE("report no longer lists PE2 as unexported", "[unity]") {
     };
     CHECK_FALSE(has("node PE2 Sparks: not exported in stage 1"));
     CHECK_FALSE(has("node ribbon Trail: not exported in stage 1"));
-    CHECK(has("node PE1 Spit: not exported in stage 1"));
-    CHECK(ReadText(temp.path / "report.txt").find("PE1 Spit: not exported in stage 1") != std::string::npos);
+    CHECK_FALSE(has("node PE1 Spit: not exported in stage 1"));
+    // Spit names no spawn model: the viewer registers no emitter for it.
+    CHECK(has("PE1 Spit: no spawn model: the viewer spawns nothing, nor does Unity"));
+    CHECK(ReadText(temp.path / "report.txt").find("PE1 Spit: no spawn model") != std::string::npos);
     const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
     REQUIRE(doc.arrayOf("emitters").size() == 1);
     CHECK(doc.arrayOf("emitters").at(0).stringOf("name") == "Sparks");
     REQUIRE(doc.arrayOf("ribbons").size() == 1);
     CHECK(doc.arrayOf("ribbons").at(0).stringOf("name") == "Trail");
+    REQUIRE(doc.arrayOf("pe1").size() == 1);
+    CHECK(doc.arrayOf("pe1").at(0).stringOf("name") == "Spit");
+    CHECK(doc.arrayOf("pe1").at(0).stringOf("model").empty());
 }
 
 namespace {
@@ -2487,7 +2496,7 @@ TEST_CASE("pe2 blend maps through DescFromWc3Config", "[unity]") {
     TempDir temp;
     const mdx::Model model = uf::Pe2BlendEffect();
     const Pe2Export x = ExportPe2(model, temp.path);
-    CHECK(x.doc.u32Of("schemaVersion") == 3);
+    CHECK(x.doc.u32Of("schemaVersion") == 4);
     const json::Value& emitters = x.doc.arrayOf("emitters");
     REQUIRE(emitters.size() == 5);
     const char* const names[5] = {"Blend", "Additive", "Modulate", "Mod2X", "AlphaKey"};
@@ -3390,7 +3399,7 @@ TEST_CASE("ribbon statics come from the renderer", "[unity][ribbon]") {
     TempDir temp;
     const mdx::Model model = uf::RibbonEffect();
     const RibbonExport x = ExportRibbons(model, temp.path);
-    CHECK(x.doc.u32Of("schemaVersion") == 3);
+    CHECK(x.doc.u32Of("schemaVersion") == 4);
     const json::Value& ribbons = x.doc.arrayOf("ribbons");
     REQUIRE(ribbons.size() == 2);
     const f32 unitScale = UnityExportOptions{}.unitScale;
@@ -3688,4 +3697,253 @@ TEST_CASE("ribbon uv through Wc3Particle equals BuildStrip", "[unity][ribbon]") 
             }
         }
     }
+}
+
+// ---- Stage 4: PE1 --------------------------------------------------------
+
+TEST_CASE("pe1 param curves match Evaluate", "[unity][pe1]") {
+    TempDir temp;
+    const mdx::Model model = uf::Pe1Effect();
+    const Pe2Export x = ExportPe2(model, temp.path);
+    const f32 unitScale = UnityExportOptions{}.unitScale;
+    const json::Value& pe1 = x.doc.arrayOf("pe1");
+    REQUIRE(pe1.size() == 3);
+    CHECK(pe1.at(0).stringOf("name") == "Spit");
+    CHECK(pe1.at(0).stringOf("node") == "Spit");
+    CHECK(pe1.at(0).stringOf("model") == "Effects\\Child.mdx");
+    CHECK(pe1.at(0).f32Of("lifeSpan") == Approx(0.9f));
+    CHECK(pe1.at(2).stringOf("model").empty());
+    io::MdxModelAdapter adapter{uf::Pe1Effect()};
+    using State = renderer::model::FrameState::PE1FrameState;
+    struct Param {
+        const char* prop;
+        f32 (*read)(const State&, f32 unitScale);
+    };
+    const Param params[] = {
+        {"rate", [](const State& s, f32) { return s.emissionRate; }},
+        {"speed", [](const State& s, f32 k) { return s.speed * k; }},
+        {"latitude", [](const State& s, f32) { return s.latitude; }},
+        {"longitude", [](const State& s, f32) { return s.longitude; }},
+        {"gravity", [](const State& s, f32 k) { return s.gravity * k; }},
+        {"lifeSpan", [](const State& s, f32) { return s.lifespan; }},
+        {"visible", [](const State& s, f32) { return s.visibility > 0.0f ? 1.0f : 0.0f; }},
+    };
+    for (usize q = 0; q < model.sequences.size(); ++q) {
+        const SeqWindow w{static_cast<i32>(model.sequences[q].intervalStart),
+                          static_cast<i32>(model.sequences[q].intervalEnd)};
+        std::vector<i32> times;
+        std::vector<std::vector<State>> states;
+        for (i32 ms = w.startMs; ms <= w.endMs; ++ms) {
+            ClipRef ref{static_cast<i32>(q), ms};
+            times.push_back(ms);
+            states.push_back(adapter.Evaluate(PoseRequest::OneClip(ref)).pe1States);
+        }
+        for (usize i = 0; i < pe1.size(); ++i) {
+            const json::Value& clip = pe1.at(i).arrayOf("sequences").at(q);
+            const bool rateOnGlobal = model.particleEmitters[i].emissionRateTracks.globalSequenceId == 0;
+            for (const Param& p : params) {
+                INFO(model.sequences[q].name << " " << pe1.at(i).stringOf("name") << " " << p.prop);
+                const std::optional<UnityCurve> curve = ParamCurve(clip, p.prop);
+                REQUIRE(curve.has_value());
+                if (rateOnGlobal && std::string(p.prop) == "rate") {
+                    CHECK(curve->size() == 1);
+                    continue;
+                }
+                const bool exact = std::string(p.prop) == "visible";
+                const auto tolerance = [exact](f32 v) { return exact ? 0.0f : RelativeTolerance(v); };
+                CheckCurve(*curve, w, times,
+                           [&](i32 ms) { return p.read(states[static_cast<usize>(ms - w.startMs)][i], unitScale); },
+                           tolerance);
+            }
+        }
+    }
+
+    // Drip's rate on global sequence 0, against the adapter driven by the global clock.
+    const json::Value& globals = pe1.at(1).arrayOf("globalSequences");
+    REQUIRE(globals.size() == 1);
+    const std::optional<UnityCurve> rate = ParamCurve(globals.at(0), "rate");
+    REQUIRE(rate.has_value());
+    CHECK_FALSE(ParamCurve(globals.at(0), "speed").has_value());
+    const SeqWindow gw{0, 700};
+    std::vector<i32> gtimes;
+    for (i32 ms = 0; ms <= 700; ++ms)
+        gtimes.push_back(ms);
+    CheckCurve(*rate, gw, gtimes,
+               [&](i32 ms) {
+                   ClipRef ref{0, 0};
+                   PoseRequest request = PoseRequest::OneClip(ref);
+                   request.globalTimeMs = ms;
+                   request.holdGlobalEnd = true;
+                   return adapter.Evaluate(request).pe1States[1].emissionRate;
+               },
+               RelativeTolerance);
+
+    // Drip shows only through bone Gate, gated by geoset 0's alpha over 700-900.
+    const std::optional<UnityCurve> visible = ParamCurve(pe1.at(1).arrayOf("sequences").at(1), "visible");
+    REQUIRE(visible.has_value());
+    CHECK(uf::EvalUnityCurve(*visible, ClipTime({333, 1333}, 750)) == 0.0f);
+    CHECK(uf::EvalUnityCurve(*visible, ClipTime({333, 1333}, 950)) == 1.0f);
+
+    const auto has = [&](const std::string& line) {
+        return std::find(x.report.begin(), x.report.end(), line) != x.report.end();
+    };
+    CHECK(has("PE1 Mute: no spawn model: the viewer spawns nothing, nor does Unity"));
+}
+
+TEST_CASE("pe1 spawner mirror equals ChildModelEmitter", "[unity][pe1]") {
+    // 2000 updates of random frame states and steps (some past the 0.5 s clamp,
+    // some invisible, some with a negative lifespan) through the renderer's
+    // ChildModelEmitter and the mirror the Unity spawner copies.
+    std::mt19937 rng(20261218);
+    std::uniform_real_distribution<float> u(0.0f, 1.0f);
+    for (const u32 seed : {1u, 0x1234567u, 0xDEADBEEFu}) {
+        renderer::model::PE1EmitterConfig cfg;
+        cfg.modelPath = "Effects\\Child.mdx";
+        cfg.lifespan = 0.8f;
+        u32 handles = 1;
+        std::unique_ptr<particle::Emitter2> owned = particle::EmitterFactory::Create(
+            particle::DescFromWc3ChildModelConfig(cfg), {}, seed, {7, 0, [&handles] { return handles++; }});
+        particle::ChildModelEmitter* em = owned->AsChildModel();
+        REQUIRE(em != nullptr);
+        uf::Pe1Mirror mirror(cfg.lifespan, seed);
+        std::vector<particle::ChildModelEvent> events;
+        u32 most = 0;
+        for (int step = 0; step < 2000; ++step) {
+            INFO("seed " << seed << " step " << step);
+            renderer::model::FrameState::PE1FrameState st{};
+            st.emitterId = 0;
+            st.emissionRate = u(rng) < 0.1f ? 0.0f : 60.0f * u(rng);
+            st.speed = 200.0f * u(rng);
+            st.latitude = 3.0f * u(rng);
+            st.longitude = 6.0f * u(rng) - 3.0f;
+            st.gravity = 100.0f * u(rng) - 30.0f;
+            st.lifespan = u(rng) < 0.05f ? -1.0f : 2.0f * u(rng);
+            st.visibility = u(rng) < 0.8f ? 1.0f : 0.0f;
+            st.transform = Matrix44f::rotation_z(6.0f * u(rng)) * Matrix44f::rotation_x(u(rng)) *
+                           Matrix44f::translation({100.0f * u(rng), 50.0f * u(rng), 20.0f * u(rng)});
+            const f32 dt = u(rng) < 0.02f ? 0.7f : 0.05f * u(rng);
+            em->ApplyPE1State(st);
+            em->Update(dt, 1.0f);
+            events.clear();
+            em->CollectOutputEvents(events);
+            uf::Pe1MirrorState ms;
+            ms.rate = st.emissionRate;
+            ms.speed = st.speed;
+            ms.latitude = st.latitude;
+            ms.longitude = st.longitude;
+            ms.gravity = st.gravity;
+            ms.lifeSpan = st.lifespan;
+            ms.visible = st.visibility > 0.0f;
+            ms.transform = st.transform;
+            mirror.Apply(ms);
+            mirror.Update(dt);
+
+            const particle::ParticlePool& pool = em->Pool();
+            REQUIRE(mirror.Alive().size() == pool.AliveCount());
+            most = std::max(most, static_cast<u32>(pool.AliveCount()));
+            const auto key = [](const Vector3f& a, const Vector3f& b) {
+                return std::tie(a.x, a.y, a.z) < std::tie(b.x, b.y, b.z);
+            };
+            std::vector<Vector3f> want, got;
+            for (usize n = 0; n < pool.AliveCount(); ++n)
+                want.push_back(pool[pool.AliveAt(n)].position);
+            for (const uf::Pe1Mirror::Particle& p : mirror.Alive())
+                got.push_back(p.position);
+            std::sort(want.begin(), want.end(), key);
+            std::sort(got.begin(), got.end(), key);
+            for (usize n = 0; n < want.size(); ++n) {
+                CHECK(got[n].x == want[n].x);
+                CHECK(got[n].y == want[n].y);
+                CHECK(got[n].z == want[n].z);
+            }
+        }
+        CHECK(most > 10);
+    }
+}
+
+TEST_CASE("pe1 reference alive count equals a hand-driven ChildModelEmitter", "[unity][pe1]") {
+    const mdx::Model model = uf::Pe1Effect();
+    io::MdxModelAdapter adapter{uf::Pe1Effect()};
+    UnityReport report;
+    const UnityNodeTable table{};
+    const UnitySpace space{UnityExportOptions{}.unitScale};
+    const std::vector<UnityPe1> pe1 = BuildPe1(adapter, table, space, report);
+    const Pe1ReferenceSet ref = SimulatePe1Reference(adapter, pe1, space, 2);
+    REQUIRE(ref.sequences.size() == 3);
+    const Pe1SequenceReference& stand = ref.sequences[1];
+    CHECK(stand.name == "Stand");
+    CHECK(stand.loop);
+    REQUIRE(stand.emitters.size() == 3);
+
+    // Seed 0 of Spit through Stand, driven by hand as the loader seeds and the actor drives it.
+    renderer::model::PE1EmitterConfig cfg = adapter.GetPE1Configs()[0];
+    const u32 handle = particle::MixSeed(0x1234567u, 0);
+    std::unique_ptr<particle::Emitter2> owned = particle::EmitterFactory::Create(
+        particle::DescFromWc3ChildModelConfig(cfg), {}, particle::MixSeed(handle, particle::kPe1SeedSalt + 0),
+        {handle, 0, [] { return 1u; }});
+    particle::ChildModelEmitter& em = *owned->AsChildModel();
+    std::vector<particle::ChildModelEvent> events;
+    const usize steps = stand.emitters[0].aliveMin.size();
+    REQUIRE(steps == 120);
+    u32 hi = 0;
+    for (usize step = 0; step < steps; ++step) {
+        const i32 elapsed = static_cast<i32>(std::lround((step + 1) * 1000.0 / 60.0));
+        const ClipRef ref{1, 333 + elapsed % 1000};
+        PoseRequest request = PoseRequest::OneClip(ref);
+        request.globalTimeMs = elapsed;
+        em.ApplyPE1State(adapter.Evaluate(request).pe1States[0]);
+        em.Update(1.0f / 60.0f, 1.0f);
+        events.clear();
+        em.CollectOutputEvents(events);
+        const f32 alive = static_cast<f32>(em.TotalAlive());
+        CHECK(stand.emitters[0].aliveMin[step] <= alive);
+        CHECK(stand.emitters[0].aliveMax[step] >= alive);
+        hi = std::max(hi, static_cast<u32>(alive));
+    }
+    CHECK(hi > 0);
+    CHECK(stand.emitters[0].peak >= hi);
+    // Samples every kReferenceSampleEvery steps.
+    CHECK(stand.emitters[0].samples.size() == (steps + kReferenceSampleEvery - 1) / kReferenceSampleEvery);
+}
+
+TEST_CASE("pe1 budget, reference file and tree caps", "[unity][pe1]") {
+    TempDir temp;
+    UnityExportOptions options;
+    options.reference = true;
+    const Pe2Export x = ExportPe2(uf::Pe1Effect(), temp.path, options);
+    REQUIRE(x.doc.find("pe1Budget") != nullptr);
+    const json::Value& budget = *x.doc.find("pe1Budget");
+    REQUIRE(budget.arrayOf("emitters").size() == 3);
+    CHECK(budget.u32Of("depth") == 1);
+    CHECK(budget.u32Of("instances") > 0);
+    // Mute spawns nothing and adds no instances.
+    CHECK(budget.arrayOf("emitters").at(2).find("instances") == nullptr);
+    const json::Value ref = ReadJson(temp.path / "quad.reference.json");
+    REQUIRE(ref.find("pe1") != nullptr);
+    const json::Value& pe1 = *ref.find("pe1");
+    REQUIRE(pe1.arrayOf("sequences").size() == 3);
+    CHECK(pe1.arrayOf("sequences").at(1).arrayOf("emitters").size() == 3);
+    const auto has = [&](const std::string& prefix) {
+        return std::any_of(x.report.begin(), x.report.end(),
+                           [&](const std::string& line) { return line.rfind(prefix, 0) == 0; });
+    };
+    CHECK(has("budget PE1: peak "));
+
+    // A tree over the caps warns.
+    std::vector<UnityPe1> big(1);
+    big[0].name = "Storm";
+    big[0].model = "x.mdx";
+    Pe1ReferenceSet heavy;
+    heavy.peak = {80};
+    heavy.totalPeak = 80;
+    UnityReport report;
+    json::Value doc = json::Value::object();
+    const Pe1Tree tree = ReportPe1Budget(big, heavy, {Pe1Tree{4, 3}}, report, doc);
+    CHECK(tree.instances == 320);
+    CHECK(tree.depth == 4);
+    const std::vector<std::string> lines = report.Lines();
+    const auto line = [&](const std::string& want) { return std::find(lines.begin(), lines.end(), want) != lines.end(); };
+    CHECK(line("budget PE1 Storm: peak 80 children above 64"));
+    CHECK(line("budget PE1 tree: 320 instances above the viewer's cap of 256: both stop spawning there"));
+    CHECK(line("budget PE1 tree: depth 4 above the viewer's cap of 3: nothing spawns below it"));
 }

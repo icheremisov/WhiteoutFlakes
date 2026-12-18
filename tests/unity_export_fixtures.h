@@ -1068,4 +1068,78 @@ inline mdx::Model RibbonModeEffect(u32 filterMode) {
     return model;
 }
 
+inline mdx::ParticleEmitter FixturePe1(const char* name, u32 objectId, u32 parentId, const char* child) {
+    mdx::ParticleEmitter pe;
+    pe.node.name = name;
+    pe.node.objectId = objectId;
+    pe.node.parentId = parentId;
+    pe.node.type = mdx::Node::NodeType::ParticleEmitter;
+    pe.emissionRate = 6.0f;
+    pe.gravity = 30.0f;
+    pe.longitude = 0.4f;
+    pe.latitude = 0.6f;
+    pe.spawnModelFileName = child;
+    pe.lifespan = 0.9f;
+    pe.initialVelocity = 80.0f;
+    return pe;
+}
+
+/// QuadEffect with global sequence 0 (700 ms) and, under the root:
+///   - bone `Arm` (1) sliding along x over Stand, and under it the PE1 `Spit` (3)
+///     spawning `Effects\\Child.mdx`, with Linear rate, Hermite speed, Linear
+///     latitude, longitude, gravity and lifespan and a stepped visibility with a
+///     zero in the middle of Stand;
+///   - bone `Gate` (2), gated by geoset 0's animation (alpha 0 over 700-900), and
+///     under it the PE1 `Drip` (4) spawning `Effects\\Drop.mdl`, its rate on the
+///     global sequence;
+///   - the PE1 `Mute` (5) under the root, with no spawn model.
+inline mdx::Model Pe1Effect() {
+    using I = mdx::InterpolationType;
+    mdx::Model model = QuadEffect();
+    model.globalSequences = {700};
+
+    mdx::Bone arm;
+    arm.node.name = "Arm";
+    arm.node.objectId = 1;
+    arm.node.parentId = 0;
+    arm.node.type = mdx::Node::NodeType::Bone;
+    arm.node.translationTracks = FixtureTrack<Vector3f>(I::Linear, {333, 1333}, {{0, 0, 0}, {60, 0, 10}});
+    model.bones.push_back(arm);
+
+    mdx::Bone gate;
+    gate.node.name = "Gate";
+    gate.node.objectId = 2;
+    gate.node.parentId = 0;
+    gate.node.type = mdx::Node::NodeType::Bone;
+    gate.geosetId = 0;
+    gate.geosetAnimationId = 0;
+    model.bones.push_back(gate);
+
+    mdx::GeosetAnimation ga;
+    ga.geosetId = 0;
+    ga.alphaTracks = FixtureTrack<f32>(I::None, {333, 700, 900}, {1.0f, 0.0f, 1.0f});
+    model.geosetAnimations.push_back(ga);
+
+    mdx::ParticleEmitter spit = FixturePe1("Spit", 3, 1, "Effects\\Child.mdx");
+    spit.emissionRateTracks = FixtureTrack<f32>(I::Linear, {0, 333, 833, 1333, 1800}, {3, 0, 40, 10, 25});
+    spit.speedTracks = FixtureTrack<f32>(I::Hermite, {333, 1000, 1333}, {50, 150, 80}, {0, 120, -40}, {60, 120, 0});
+    spit.latitudeTracks = FixtureTrack<f32>(I::Linear, {333, 1333}, {0.1f, 1.2f});
+    spit.longitudeTracks = FixtureTrack<f32>(I::Linear, {333, 1333, 2000}, {0.0f, 2.5f, 0.5f});
+    spit.gravityTracks = FixtureTrack<f32>(I::Linear, {333, 1333}, {-20, 90});
+    spit.lifespanTracks = FixtureTrack<f32>(I::Linear, {333, 1333}, {0.5f, 1.5f});
+    spit.visibilityTracks = FixtureTrack<f32>(I::None, {333, 800, 1000}, {1, 0, 1});
+    model.particleEmitters.push_back(spit);
+
+    mdx::ParticleEmitter drip = FixturePe1("Drip", 4, 2, "Effects\\Drop.mdl");
+    drip.emissionRateTracks = FixtureTrack<f32>(I::Linear, {0, 350, 700}, {5, 20, 5});
+    drip.emissionRateTracks.globalSequenceId = 0;
+    model.particleEmitters.push_back(drip);
+
+    model.particleEmitters.push_back(FixturePe1("Mute", 5, 0, ""));
+
+    model.pivotPoints = {Vector3f{0, 0, 0}, Vector3f{10, 20, 5}, Vector3f{-15, 0, 10}, Vector3f{14, 26, 30},
+                         Vector3f{-20, 4, 12}, Vector3f{0, 0, 40}};
+    return model;
+}
+
 } // namespace unity_fixtures
