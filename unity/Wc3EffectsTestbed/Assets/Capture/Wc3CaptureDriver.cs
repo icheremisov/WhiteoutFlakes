@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using UnityEngine;
+using UnityEngine.VFX;
 using Wc3Effects;
 
 // Play Mode half of Wc3CaptureRunner, for fixtures with emitters: VisualEffect.Simulate is processed by the VFX
@@ -32,6 +33,12 @@ public class Wc3CaptureDriver : MonoBehaviour
     public int frameCount;
     public int warmupTicks = ViewerWarmupTicks;
     public float warmupStep = ViewerWarmupStep;
+    /// <summary>
+    /// Below 0 the effects keep their own seeding. Otherwise every VisualEffect gets a fixed seed derived from it
+    /// (resetSeedOnPlay off, Reinit before the warm-up), so two captures with different seeds are two known random
+    /// draws: Unity against Unity is the noise floor the viewer comparison is calibrated against.
+    /// </summary>
+    public int seed = -1;
 
     RenderTexture rt;
     Texture2D tex;
@@ -69,7 +76,7 @@ public class Wc3CaptureDriver : MonoBehaviour
             if (++next >= frameCount)
             {
                 Debug.Log($"Wc3CaptureDriver: {frameCount} frame(s) of {fixture}/{seq} at {fps} fps to {outDir}, " +
-                          $"after a warm-up of {warmupTicks} x {warmupStep} s");
+                          $"after a warm-up of {warmupTicks} x {warmupStep} s, seed {(seed >= 0 ? seed.ToString() : "own")}");
                 Quit(0);
                 return;
             }
@@ -100,6 +107,16 @@ public class Wc3CaptureDriver : MonoBehaviour
         foreach (var b in player.GetComponentsInChildren<Wc3Billboard>(true))
             b.target = cam;
         player.timeScale = 0;
+        if (seed >= 0)
+        {
+            var i = 0u;
+            foreach (var vfx in player.GetComponentsInChildren<VisualEffect>(true))
+            {
+                vfx.resetSeedOnPlay = false;
+                vfx.startSeed = unchecked((uint)seed * 7919u + i++);
+                vfx.Reinit();
+            }
+        }
         player.Play(seq);
     }
 
