@@ -118,6 +118,65 @@ namespace Wc3Effects
             public RibbonParams[] globalSequences = Array.Empty<RibbonParams>();
         }
 
+        /// <summary>Live parameters of a PE1 spawner during one sequence; a curve with no keys was not exported.</summary>
+        [Serializable]
+        public class Pe1Params
+        {
+            /// <summary>Speed in Unity metres a second, gravity in Unity metres a second squared (positive falling),
+            /// latitude and longitude in radians, the life span in seconds (below 0: the static one).</summary>
+            public AnimationCurve rate = new(), speed = new(), latitude = new(), longitude = new(),
+                gravity = new(), lifeSpan = new(), visible = new();
+        }
+
+        /// <summary>A PE1 emitter: its particles are whole models, the <see cref="child"/> package's prefab (R22).</summary>
+        [Serializable]
+        public class Pe1
+        {
+            public string name;
+            /// <summary>The spawner's GameObject, as a transform path from the prefab root; empty when it spawns no model.</summary>
+            public string path;
+            /// <summary>The spawn model as the MDX names it.</summary>
+            public string model;
+            /// <summary>The child package's prefab; null when it was not exported or not found (the particles still run).</summary>
+            public GameObject child;
+            /// <summary>The static life span, seconds.</summary>
+            public float lifeSpan;
+            /// <summary>One per <see cref="Wc3EffectData.sequences"/> entry.</summary>
+            public Pe1Params[] sequences = Array.Empty<Pe1Params>();
+            /// <summary>One per <see cref="Wc3EffectData.globalSequences"/> entry, same index.</summary>
+            public Pe1Params[] globalSequences = Array.Empty<Pe1Params>();
+        }
+
+        /// <summary>The key times of an event on one clip, whole ms from the clip's start, sorted.</summary>
+        [Serializable]
+        public class EventKeys
+        {
+            public int[] ms = Array.Empty<int>();
+        }
+
+        /// <summary>An event object (R27, R28): a signal of the player at its keys; an SPN with a child also spawns it.</summary>
+        [Serializable]
+        public class Event
+        {
+            public string name;
+            /// <summary>SPN, SPL, UBR, FPT, SND; "unknown" never fires.</summary>
+            public string kind;
+            /// <summary>The id after the kind, e.g. <c>EBlood</c> of <c>SPNxEBlood</c>.</summary>
+            public string id;
+            /// <summary>The event's node, as a transform path from the prefab root; empty when it was not found.</summary>
+            public string path;
+            /// <summary>The global sequence it runs on, or -1 for the clip's clock.</summary>
+            public int global = -1;
+            /// <summary>One per <see cref="Wc3EffectData.sequences"/> entry; unused on a global sequence.</summary>
+            public EventKeys[] sequences = Array.Empty<EventKeys>();
+            /// <summary>Whole ms into <see cref="global"/>.</summary>
+            public int[] globalKeys = Array.Empty<int>();
+            /// <summary>An SPN's model as SpawnData.slk names it; empty for other kinds.</summary>
+            public string model;
+            /// <summary>An SPN's child package prefab; null when none.</summary>
+            public GameObject child;
+        }
+
         public float unitScale;
         public float gammaBackground;
         public Sequence[] sequences = Array.Empty<Sequence>();
@@ -125,6 +184,8 @@ namespace Wc3Effects
         public Sequence[] globalSequences = Array.Empty<Sequence>();
         public Emitter[] emitters = Array.Empty<Emitter>();
         public Ribbon[] ribbons = Array.Empty<Ribbon>();
+        public Pe1[] pe1 = Array.Empty<Pe1>();
+        public Event[] events = Array.Empty<Event>();
         public Layer[] layers = Array.Empty<Layer>();
         public BillboardNode[] billboards = Array.Empty<BillboardNode>();
         public CameraInfo[] cameras = Array.Empty<CameraInfo>();

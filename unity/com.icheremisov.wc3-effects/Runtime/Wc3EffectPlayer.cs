@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
 using UnityEngine.Animations;
@@ -8,7 +9,8 @@ namespace Wc3Effects
 {
     /// <summary>
     /// The effect's clock: one sequence on layer 0 of a manually evaluated graph, each global
-    /// sequence on a layer above it with its own looping time. Steps its PE2 emitters and ribbons on the same clock.
+    /// sequence on a layer above it with its own looping time. Steps its PE2 emitters, ribbons and PE1 spawners on
+    /// the same clock, fires its events (R27) and drives the models its PE1 particles and SPN events spawned.
     /// </summary>
     public class Wc3EffectPlayer : MonoBehaviour
     {
@@ -18,9 +20,17 @@ namespace Wc3Effects
         [SerializeField] Wc3EffectData data;
         public bool autoStand = true;
         public float timeScale = 1;
+        [Tooltip("The seed of the PE1 particle streams; 0 is the export's reference. Spawned models take their owner's.")]
+        public int seed;
 
         /// <summary>Raised once, when <see cref="Release"/> destroys the effect.</summary>
         public event Action<Wc3EffectPlayer> Released;
+
+        /// <summary>
+        /// Raised for each key an event object crosses (an SND once a step however many); the GameObject also gets
+        /// <c>OnWc3Event(Wc3EffectEvent)</c>. Events of an unknown kind never fire.
+        /// </summary>
+        public event Action<Wc3EffectEvent> EventFired;
 
         public Wc3EffectData Data => data;
         /// <summary>Seconds into <see cref="Current"/>.</summary>
@@ -31,6 +41,26 @@ namespace Wc3Effects
         public int SequenceIndex { get; private set; } = -1;
         /// <summary>False once a release has stopped the emitters: after Death, or at once without one.</summary>
         public bool Emitting => !draining;
+
+        /// <summary>0 for an effect of its own; its owner's plus one for a model a PE1 particle or an SPN spawned.</summary>
+        public int Depth { get; private set; }
+        /// <summary>The effect at the top of the tree of spawned models; this one for an effect of its own.</summary>
+        public Wc3EffectPlayer Root => (object)root != null ? root : this;
+        /// <summary>A spawned model: its owner moves its clock, its own Update does not.</summary>
+        public bool Driven { get; private set; }
+        /// <summary>The PE1 models alive in this tree, at most <see cref="Wc3ModelSpawner.MaxInstances"/>.</summary>
+        public int Pe1Instances => Root.pe1Instances;
+        /// <summary>The models its SPN events spawned and that have not expired.</summary>
+        public IReadOnlyList<Wc3EffectPlayer> SpawnedModels => spawned.Where(s => s.model != null).Select(s => s.model).ToList();
+        /// <summary>Its PE1 spawners, one per PE1 that spawns a model.</summary>
+        public Wc3ModelSpawner[] Spawners
+        {
+            get
+            {
+                EnsureGraph();
+                return spawners;
+            }
+        }
 
         /// <summary>Seconds into global sequence <paramref name="g"/>.</summary>
         public float GlobalTime(int g) => globalTimes != null && g >= 0 && g < globalTimes.Length ? globalTimes[g] : 0;
@@ -47,12 +77,30 @@ namespace Wc3Effects
         float drained, drainLimit;
         Wc3EmitterBinder[] binders;
         Wc3RibbonSource[] ribbons;
+        Wc3ModelSpawner[] spawners;
         Renderer[] promotable;
         MaterialPropertyBlock block;
 
+        Wc3EffectPlayer root;
+        internal int pe1Instances;
+        // The events' cursors in whole ms (R27): -1 after a sequence change, seeded to the window's start less one.
+        int[] eventCursors;
+        Transform[] eventNodes;
+        int eventSequence = int.MinValue;
+        bool restartEvents;
+
+        struct Spawn
+        {
+            public Wc3EffectPlayer model;
+            public float age, life;
+        }
+
+        // SPN models: posed once where the event's node was, on this clock, gone after their first sequence (R28).
+        readonly List<Spawn> spawned = new();
+
         void Start()
         {
-            if (current != null || data == null)
+            if (current != null || data == null || Driven)
                 return;
             EnsureGraph();
             var first = Find("Birth") ?? Find("Stand") ?? (data.sequences.Length > 0 ? data.sequences[0] : null);
@@ -60,7 +108,11 @@ namespace Wc3Effects
                 Begin(first);
         }
 
-        void Update() => Advance(UnityEngine.Time.deltaTime * timeScale);
+        void Update()
+        {
+            if (!Driven)
+                Advance(UnityEngine.Time.deltaTime * timeScale);
+        }
 
         // Before Wc3Billboard (order 1000), after the animation of the frame.
         void LateUpdate()
@@ -71,6 +123,7 @@ namespace Wc3Effects
 
         void OnDestroy()
         {
+            ReleaseSpawned();
             if (graph.IsValid())
                 graph.Destroy();
         }
@@ -87,6 +140,19 @@ namespace Wc3Effects
                 return;
             }
             Begin(seq);
+        }
+
+        /// <summary>Starts sequence <paramref name="index"/> of <see cref="Wc3EffectData.sequences"/> from its first frame. Ignored while releasing.</summary>
+        public void PlayIndex(int index)
+        {
+            if (releasing)
+                return;
+            if (data == null || index < 0 || index >= data.sequences.Length)
+            {
+                Debug.LogWarning($"{name}: no sequence {index}", this);
+                return;
+            }
+            Begin(data.sequences[index]);
         }
 
         /// <summary>Plays Death, if there is one, stops the emitters, then destroys the effect when their particles are gone.</summary>
@@ -110,6 +176,7 @@ namespace Wc3Effects
         {
             if (released || !graph.IsValid())
                 return;
+            StepSpawned(seconds);
             for (var g = 0; g < globalTimes.Length; ++g)
             {
                 var length = data.globalSequences[g].length;
@@ -121,6 +188,7 @@ namespace Wc3Effects
             if (current == null)
             {
                 Evaluate();
+                FireEvents();
                 StepEmitters(seconds);
                 return;
             }
@@ -151,6 +219,7 @@ namespace Wc3Effects
                 break;
             }
             Evaluate();
+            FireEvents();
             StepEmitters(seconds);
         }
 
@@ -159,7 +228,8 @@ namespace Wc3Effects
             if (seconds <= 0)
                 return;
             // A drained effect goes on the step after its last particle died, so the particles are gone first.
-            if (draining && ((binders.All(b => b == null || b.Spent) && ribbons.All(r => r == null || r.Spent))
+            if (draining && ((binders.All(b => b == null || b.Spent) && ribbons.All(r => r == null || r.Spent) &&
+                              spawners.All(m => m == null || m.Spent))
                              || drained >= drainLimit))
             {
                 Finish();
@@ -171,6 +241,9 @@ namespace Wc3Effects
             foreach (var ribbon in ribbons)
                 if (ribbon != null)
                     ribbon.Step(seconds);
+            foreach (var spawner in spawners)
+                if (spawner != null)
+                    spawner.Step(seconds);
         }
 
         void Drain()
@@ -185,8 +258,11 @@ namespace Wc3Effects
             foreach (var ribbon in ribbons)
                 if (ribbon != null && ribbon.Ribbon != null)
                     drainLimit = Mathf.Max(drainLimit, ribbon.Ribbon.lifeSpan);
+            foreach (var spawner in spawners)
+                if (spawner != null)
+                    drainLimit = Mathf.Max(drainLimit, spawner.LongestLife);
             drainLimit += 0.5f;
-            if (binders.Length == 0 && ribbons.Length == 0)
+            if (binders.Length == 0 && ribbons.Length == 0 && spawners.Length == 0)
                 Finish();
         }
 
@@ -194,6 +270,8 @@ namespace Wc3Effects
         {
             SetSequence(seq);
             Time = 0;
+            // A restart is a change of sequence to the events, even of the one playing.
+            restartEvents = true;
             Evaluate();
         }
 
@@ -222,6 +300,7 @@ namespace Wc3Effects
                 return;
             binders = GetComponentsInChildren<Wc3EmitterBinder>(true);
             ribbons = GetComponentsInChildren<Wc3RibbonSource>(true);
+            spawners = GetComponentsInChildren<Wc3ModelSpawner>(true);
             graph = PlayableGraph.Create(name + ".Wc3EffectPlayer");
             graph.SetTimeUpdateMode(DirectorUpdateMode.Manual);
             if (!TryGetComponent(out Animator animator))
@@ -276,9 +355,204 @@ namespace Wc3Effects
             }
             finally
             {
-                Destroy(gameObject);
+                DestroyTree();
             }
         }
+
+        /// <summary>
+        /// Makes this a model that <paramref name="owner"/> spawned: one deeper in its tree, on its clock and seed,
+        /// playing its first sequence without going on to Stand (R24, R28).
+        /// </summary>
+        internal void AttachTo(Wc3EffectPlayer owner)
+        {
+            root = owner.Root;
+            Depth = owner.Depth + 1;
+            seed = owner.seed;
+            Driven = true;
+            autoStand = false;
+            timeScale = owner.timeScale;
+            EnsureGraph();
+            if (data != null && data.sequences.Length > 0)
+                Begin(data.sequences[0]);
+        }
+
+        /// <summary>Destroys this effect with every model it spawned, as the viewer's DestroyActor takes its children.</summary>
+        internal void DestroyTree()
+        {
+            ReleaseSpawned();
+            released = true;
+            DestroyObject(gameObject);
+        }
+
+        void ReleaseSpawned()
+        {
+            foreach (var spawner in GetComponentsInChildren<Wc3ModelSpawner>(true))
+                spawner.ReleaseModels();
+            foreach (var s in spawned)
+                if (s.model != null)
+                    s.model.DestroyTree();
+            spawned.Clear();
+        }
+
+        /// <summary><c>Destroy</c> in play mode, <c>DestroyImmediate</c> in the editor's, where tests step effects by hand.</summary>
+        internal static void DestroyObject(UnityEngine.Object o)
+        {
+            if (Application.isPlaying)
+                Destroy(o);
+            else
+                DestroyImmediate(o);
+        }
+
+        // The SPN models move on with this clock, and go once their first sequence has played (SpnSpawner::Tick).
+        void StepSpawned(float seconds)
+        {
+            for (var i = spawned.Count - 1; i >= 0; --i)
+            {
+                var s = spawned[i];
+                if (s.model == null)
+                {
+                    spawned.RemoveAt(i);
+                    continue;
+                }
+                s.age += seconds;
+                if (s.age >= s.life)
+                {
+                    s.model.DestroyTree();
+                    spawned.RemoveAt(i);
+                    continue;
+                }
+                s.model.Advance(seconds);
+                spawned[i] = s;
+            }
+        }
+
+        // The renderer's CrossedKeyCount over EventEmitterPool::Tick's windows: a key fires when the cursor passes it,
+        // prev < key <= now; a cursor that went back is a loop, its tail then its head.
+        void FireEvents()
+        {
+            if (data == null || data.events.Length == 0)
+                return;
+            if (eventCursors == null || eventCursors.Length != data.events.Length)
+            {
+                eventCursors = new int[data.events.Length];
+                eventNodes = new Transform[data.events.Length];
+                for (var i = 0; i < eventNodes.Length; ++i)
+                {
+                    var path = data.events[i].path;
+                    eventNodes[i] = string.IsNullOrEmpty(path) ? null : transform.Find(path);
+                }
+                eventSequence = int.MinValue;
+            }
+            var sequence = current != null ? SequenceIndex : -1;
+            if (sequence != eventSequence || restartEvents)
+            {
+                for (var i = 0; i < eventCursors.Length; ++i)
+                    eventCursors[i] = -1;
+                eventSequence = sequence;
+                restartEvents = false;
+            }
+            for (var i = 0; i < data.events.Length; ++i)
+            {
+                var ev = data.events[i];
+                if (!IsFiring(ev.kind))
+                    continue;
+                int[] keys;
+                int frame, lo, hi;
+                if (ev.global >= 0)
+                {
+                    if (ev.global >= globalTimes.Length)
+                        continue;
+                    var dur = WholeMs(data.globalSequences[ev.global].length);
+                    if (dur <= 0)
+                        continue;
+                    keys = ev.globalKeys;
+                    frame = WholeMs(globalTimes[ev.global]) % dur;
+                    lo = 0;
+                    hi = dur - 1;
+                }
+                else
+                {
+                    if (current == null || sequence < 0 || sequence >= ev.sequences.Length)
+                        continue;
+                    keys = ev.sequences[sequence].ms;
+                    lo = 0;
+                    hi = WholeMs(current.length);
+                    // The viewer's clip frame is elapsed % length on a loop: the loop's end is its start.
+                    frame = WholeMs(Time);
+                    if (current.loop && hi > 0)
+                        frame %= hi;
+                }
+                if (keys == null || keys.Length == 0)
+                    continue;
+                if (eventCursors[i] < 0)
+                    eventCursors[i] = lo - 1;
+                var count = CrossedKeyCount(keys, eventCursors[i], frame, lo, hi);
+                eventCursors[i] = frame;
+                if (count <= 0)
+                    continue;
+                // The viewer plays a sound once a tick, however many keys it crossed.
+                if (string.Equals(ev.kind, "SND", StringComparison.OrdinalIgnoreCase))
+                    count = 1;
+                var node = eventNodes[i] != null ? eventNodes[i] : transform;
+                for (var k = 0; k < count && !released; ++k)
+                {
+                    Wc3EffectPlayer model = null;
+                    if (ev.child != null && string.Equals(ev.kind, "SPN", StringComparison.OrdinalIgnoreCase))
+                        model = SpawnModel(ev.child, node);
+                    var fired = new Wc3EffectEvent(this, ev.name, ev.kind, ev.id, node, Current, ev.global, model);
+                    EventFired?.Invoke(fired);
+                    if (gameObject.activeInHierarchy)
+                        SendMessage("OnWc3Event", fired, SendMessageOptions.DontRequireReceiver);
+                }
+            }
+        }
+
+        static bool IsFiring(string kind) =>
+            kind is "SPN" or "SPL" or "UBR" or "FPT" or "SND";
+
+        // At the node's world position and rotation, scale 1, its first sequence; the viewer's SpnSpawner keeps it
+        // for that sequence's length, 1 s when it has none, and takes it with its owner.
+        Wc3EffectPlayer SpawnModel(GameObject prefab, Transform node)
+        {
+            var go = Instantiate(prefab, node.position, node.rotation);
+            go.name = prefab.name;
+            go.transform.localScale = Vector3.one;
+            if (!go.TryGetComponent(out Wc3EffectPlayer model))
+            {
+                DestroyObject(go);
+                return null;
+            }
+            model.AttachTo(this);
+            var first = model.data != null && model.data.sequences.Length > 0 ? model.data.sequences[0] : null;
+            spawned.Add(new Spawn { model = model, life = first != null && first.length > 0 ? first.length : 1 });
+            return model;
+        }
+
+        /// <summary>How many of <paramref name="keys"/> the cursor crossed from <paramref name="prev"/> to <paramref name="now"/>, in the window [lo, hi].</summary>
+        public static int CrossedKeyCount(int[] keys, int prev, int now, int lo, int hi)
+        {
+            if (now >= prev)
+                return KeysInHalfOpen(keys, prev, now, lo, hi);
+            return KeysInHalfOpen(keys, prev, hi, lo, hi) + KeysInHalfOpen(keys, lo - 1, now, lo, hi);
+        }
+
+        static int KeysInHalfOpen(int[] keys, int from, int to, int lo, int hi)
+        {
+            if (keys == null || keys.Length == 0 || from >= to)
+                return 0;
+            var a = Math.Max(from, lo - 1);
+            var b = Math.Min(to, hi);
+            if (a >= b)
+                return 0;
+            var n = 0;
+            foreach (var t in keys)
+                if (t > a && t <= b)
+                    ++n;
+            return n;
+        }
+
+        /// <summary>Seconds to whole ms as the viewer rounds them (lround: halves away from zero).</summary>
+        public static int WholeMs(float seconds) => (int)Math.Floor((double)seconds * 1000 + 0.5);
 
         // Swaps each promotable layer to its blended variant while its alpha is below opaque.
         void Promote()
