@@ -45,8 +45,9 @@
 - Параметры кадра ленты проверяются против `MdxModelAdapter::Evaluate(PoseRequest::OneClip(...)).ribbonStates[i]` в каждой миллисекунде окна.
 - Версия схемы `.wc3fx` поднимается до 3; импортёр принимает 2 и 3 (у 2 просто нет лент).
 - Имена свойств шаблона ленты фиксированы и общие для генератора, импортёра и `Wc3RibbonSource`:
-  - статические (импортёр): `Wc3Texture`, `Wc3FlipBook` (Vector2 **(rows, cols)** — порядок обратный PE2, см. R17), `Wc3Mode`, `Wc3GammaB`, `Wc3Life` (`max(lifespan, 0.25)`), `Wc3Gravity` (`gravity · unitScale`, метры Unity/с²);
-  - живые (каждый тик): `Wc3PrevPos`, `Wc3CurrPos`, `Wc3PrevDir`, `Wc3CurrDir`, `Wc3PrevUp`, `Wc3CurrUp` (Vector3, мир Unity), `Wc3Above`, `Wc3Below` (метры), `Wc3Dt`, `Wc3CarryAtEntry`, `Wc3OoSpan`, `Wc3Step` (номер тика), `Wc3Epoch` (номер сброса), `Wc3Rgb` (Vector3, гамма WC3), `Wc3Alpha`, `Wc3Cell` (`slotCol · rows + slotRow`), `Wc3Visible` (0/1);
+  - статические (импортёр): `Wc3Texture`, `Wc3FlipBook` (Vector2 **(rows, cols)** — порядок обратный PE2, см. R17), `Wc3GammaB`, `Wc3Life` (`max(lifespan, 0.25)`), `Wc3Gravity` (`gravity · unitScale`, метры Unity/с²);
+  - живые (каждый тик): `Wc3PrevPos`, `Wc3CurrPos`, `Wc3PrevDir`, `Wc3CurrDir`, `Wc3PrevUp`, `Wc3CurrUp` (Vector3, мир Unity), `Wc3Above`, `Wc3Below` (метры), `Wc3Dt`, `Wc3CarryAtEntry`, `Wc3OoSpan`, `Wc3Count` (int, число промежуточных рёбер тика), `Wc3Step` (номер тика), `Wc3Epoch` (номер сброса), `Wc3Rgb` (Vector3, гамма WC3), `Wc3Alpha` (0 при невидимости, R20), `Wc3Cell` (`slotCol · rows + slotRow`);
+  - `Wc3Mode` не выставляется наружу: это константа шаблона (режим зашит в материал `Ribbon_<mode>_<tier>`);
   - событие `Wc3Emit` с атрибутом `spawnCount = count + 1`.
 
 ## Rulings (продолжают R1–R14 этапа 2)
@@ -58,7 +59,7 @@
 - **R19. Порядок тика на GPU** повторяет `TickWc3`: Prep → Retire → Emit → Move.
   - Prep и перенос эмиссии — на CPU (`Wc3RibbonSource`, порт `AdvanceEmissionCarry` и позы, сверяется зеркалом); при `dt ≥ life` — `Wc3Epoch++`, событие не шлётся, `dt = 0`.
   - Retire и Move — в Update-контексте: ребро с `epoch ≠ Wc3Epoch` или `age ≥ life − dt` умирает; иначе, если оно родилось не в этом тике головой, `z -= g·dt² + 2g·age·dt` (в Unity — по оси Y), `age += dt`.
-  - Emit — в Initialize: `spawnIndex < count` → промежуточное ребро с `t = Fraction(spawnIndex + 1)`, `age = −dt·t`; `spawnIndex == count` → голова, `age = 0`, помечается «голова тика `Wc3Step`» и в тике рождения не движется.
+  - Emit — в Initialize (индекс — `spawnIndexInStrip`, см. «Уточнения» ниже): `spawnIndex < count` → промежуточное ребро с `t = Fraction(spawnIndex + 1)`, `age = −dt·t`; `spawnIndex == count` → голова, `age = 0`, помечается «голова тика `Wc3Step`» и в тике рождения не движется.
   - Порядок частиц в полосе — порядок рождения, как `edges_` у WC3. Отмирают они только с хвоста (возраст монотонен вдоль ленты), поэтому дыр в полосе нет; сброс эпохой убивает всю полосу сразу.
   - Что делать, если VFX не прогоняет Update для частиц в кадре их рождения, решает тест Task 8; зеркало написано так, что результат одинаков в обоих случаях (пометка тика рождения, а не допущение).
 - **R20. Видимость.** `visibility ≤ 0` → нет эмиссии и головы (как `ShouldEmit`), рёбра продолжают стареть и падать; вывод прячет полосу (`size = 0`), как `BuildStrip`.
@@ -163,7 +164,7 @@ json::Value RibbonsJson(const std::vector<UnityRibbon>&);
 **Files:** `Shaders/Wc3Ribbon.hlsl` (+ `.meta`).
 
 - [ ] Функции, построчно с зеркалом Task 2: `Wc3RibbonInit(spawnIndex, …)` → верх, низ, возраст, шаг рождения; `Wc3RibbonUpdate(…)` → жив/мёртв, падение, возраст; `Wc3RibbonOutput(top, bot, visible)` → центр, ось Y, ширина.
-- [ ] Хранение: низ — `position`, верх — `targetPosition`, возраст — `age`, шаг рождения головы — `mass`, эпоха — атрибут `seed` (или пользовательский атрибут, если генератор его поддерживает), `texCoord`/`u` — по R17.
+- [x] Хранение (изменено, см. «Уточнения»): центр — `position`, ось — `axisY`, высота — `size`, возраст — `age`, `u` — `texIndex = age / life`, шаг рождения — `mass`, эпоха — `lifetime`.
 - [ ] Проверка: синтаксис (облако), компиляция — в генераторе (Mac).
 
 ### Task 6: Импорт и `Wc3RibbonSource`
@@ -217,3 +218,15 @@ $WF/build-tests/tests/unity_export_test "[unity]"
 1. Читает ли Output ParticleStrip Quad пользовательский `u` (UV Mode Custom) в 17.6 так, как нужно R17; если нет — `u` передаётся через `texIndex` и отдельный узел Shader Graph.
 2. Какая кромка полосы получает `uv.y = 1` при ориентации по `axisY` — генератор имеет флаг переворота.
 3. Если Particle Strip окажется непригоден (порядок, дыры, производительность), запасной путь — CPU-меш через `Mesh.SetVertices` с тем же зеркалом. Это меняет решение «всё на VFX Graph», поэтому — только с согласия пользователя.
+
+## Уточнения по ходу реализации (облако, 2026-12-18)
+
+Найдено при чтении исходников VFX Graph 17.6 (`Unity-Technologies/Graphics`) и закреплено в коде:
+
+- **Ключ отчёта** о бюджете лент — `ribbonBudget` (отдельно от `budget` эмиттеров PE2).
+- **Индекс ребра в тике — `spawnIndexInStrip`, не `spawnIndex`.** Initialize полосы берёт слоты через `InterlockedAdd`, поэтому порядок слотов не совпадает с `spawnIndex`; `spawnIndexInStrip` = позиция частицы в полосе относительно начала этого запуска. `Wc3RibbonInit` берёт его.
+- **Хранение.** Вершина квада полосы — `position + axisY · size3 · (uv.y − 0.5)` (`PassVS.template`), а писать `position` в выводе нельзя (`VFXComposedParticleStripOutput` предупреждает). Поэтому Initialize/Update пишут сразу центр кромки (`position`), ось (`axisY`, нормированная `top − bottom`) и высоту (`size`). `u` вдоль полосы — `texIndex = age / life`, подаётся в слот `texCoord` топологии `ParticleTopologyQuadStrip` с `tilingMode = Custom`. Шаг рождения головы — `mass`, эпоха — `lifetime` (оба не используются встроенными блоками, потому что авто-старение, смерть и интеграция выключены).
+- **Режим** — константа шаблона (`_Wc3Mode` на выводе), свойства `Wc3Mode` у лент нет. Отображение режимов WC3 в режимы шейдера: Opaque 0, AlphaKey 2, Blend 0, Add 1, Modulate 3, Mod2X 4; Opaque и AlphaKey — непрозрачный материал (`_Surface 0`).
+- **Видимость** передаётся через `Wc3Alpha = 0` (R20), отдельного `Wc3Visible` нет.
+- **Импортёр** создаёт ленту дочерним объектом узла с именем самой ленты (при коллизии — суффикс `_1`), а не `Ribbon <name>`. Тесты импорта используют фикстуру `RibbonEffect` из `Assets/Wc3Fixtures` (её пишет `unity_export_test "[.fixtures]"`), а не копию в `Tests/Editor/Data`.
+- **Генератор** — отдельный пункт меню `Wc3/Generate Ribbon Templates` (`Wc3TemplateGen.GenerateRibbons`), 6 режимов × 4 яруса = 24 шаблона `Ribbon_<mode>_<tier>.vfx`.

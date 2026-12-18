@@ -4,7 +4,8 @@
 Ветка: `feature/unity-vfx-export` (только форк `https://github.com/icheremisov/WhiteoutFlakes`, без PR в апстрим `FernandoS27/WhiteoutFlakes`)  
 Дизайн-спецификация: [`docs/superpowers/specs/2026-12-17-unity-vfx-export-design.md`](specs/2026-12-17-unity-vfx-export-design.md)  
 План этапа 1: [`docs/superpowers/plans/2026-12-17-unity-vfx-export-stage1.md`](plans/2026-12-17-unity-vfx-export-stage1.md)  
-План этапа 2: [`docs/superpowers/plans/2026-12-17-unity-vfx-export-stage2.md`](plans/2026-12-17-unity-vfx-export-stage2.md)
+План этапа 2: [`docs/superpowers/plans/2026-12-17-unity-vfx-export-stage2.md`](plans/2026-12-17-unity-vfx-export-stage2.md)  
+План этапа 3: [`docs/superpowers/plans/2026-12-18-unity-vfx-export-stage3.md`](plans/2026-12-18-unity-vfx-export-stage3.md)
 
 ---
 
@@ -14,7 +15,7 @@
 |---|---|---|
 | **Этап 1** | Каркас и детерминированная часть: пакет `.wc3fx`, FBX, кости, клипы, слои материалов с гамма-эмуляцией, `Wc3EffectPlayer` и `Release()`, `ScriptedImporter`, тестбед с настройками allstars, C++/Unity тесты и покадровое сравнение (PSNR) | **Завершён** (до коммита `8786a42`) |
 | **Этап 2** | Частицы **PE2** на VFX Graph: все режимы смешивания, head/tail/XYQuad, flipbook, squirt, ярусы ёмкости, эталонная симуляция и бюджет, `Wc3EmitterBinder`, пиксельные/траекторные тесты, статистическое сравнение кадров | **Код готов** (`fc72324..` текущий HEAD). Осталось только то, что требует Unity и GPU на Mac: прогон EditMode/PlayMode, съёмка кадров, калибровка порогов `--stats` (раздел 2.1) |
-| **Этап 3** | Ленты (Ribbon emitters) | **Не начат** |
+| **Этап 3** | Ленты (Ribbon emitters): экспорт в `.wc3fx` (схема 3), эталон и ярусы, GPU-схема тика на Particle Strip, `Wc3RibbonSource`, импортёр, генератор 24 шаблонов | **Код готов** (`63baa8f..06df550`). Не запускалось в Unity: генерация шаблонов, EditMode/PlayMode, сравнение кадров (раздел 2.4) |
 | **Этап 4** | PE1, события (SPN/SPL/UBR/SND как сигналы), пакетный экспорт CLI, прогон реальных эффектов WC3 в тестбеде, калибровка порогов сравнения и бюджета | **Не начат** |
 | **Вне v1 (в репо `allstars`)** | ADR на пакет, подключение, встраивание в `EffectInstance`, LOD, лимиты, якоря, фолбэк без VFX Graph, тюнинг | **Отдельный шаг после v1** |
 
@@ -63,7 +64,7 @@
 WF=/Volumes/Storage/Projects/WhiteoutFlakes
 TB=$WF/unity/Wc3EffectsTestbed
 cmake --build $WF/build-tests --target unity_export_test particle_sim_test particle_trace_test
-$WF/build-tests/tests/unity_export_test "[unity]"          # ожидается 71/71
+$WF/build-tests/tests/unity_export_test "[unity]"          # ожидается 80/80 (с этапом 3)
 WC3FX_FIXTURE_DIR=$TB/Assets/Wc3Fixtures $WF/build-tests/tests/unity_export_test "[.fixtures]"
 /Users/cheremisov/.unity/bin/unity test $TB --mode EditMode -o /tmp/editmode.xml   # было 35, станет 36
 /Users/cheremisov/.unity/bin/unity test $TB --mode PlayMode -o /tmp/playmode.xml   # было 54
@@ -79,6 +80,47 @@ python3 $WF/scripts/unity_frame_compare.py --stats --viewer /tmp/wc3fx-pe2/viewe
 ```
 
 Калибровка: скрипт печатает худшие IoU / цвет / гистограмму и подсказку «худшее × 1.25». Сначала разобрать расхождения по отчёту (маски: белое общее, красное только вьюер, синее только Unity), потом записать пороги в `DEFAULT_MIN_IOU`, `DEFAULT_MAX_COLOR`, `DEFAULT_MAX_HIST` в `scripts/unity_frame_compare.py` с комментарием, на каких данных получены (сейчас там пометка `UNCALIBRATED`). Если есть CASC/MPQ, прогнать 3 реальных эффекта (снаряд, аура, взрыв) тем же путём, ассеты Blizzard не коммитить.
+
+### 2.3. Этап 3 — ленты (облако, 2026-12-18)
+
+| Коммит | Что |
+|---|---|
+| `63baa8f` | План этапа 3 (R15–R21), уточнения по ходу — в конце плана |
+| `53c2575` | `unity_visibility.*`: общая оценка видимости (эмиттеры и ленты) |
+| `b30377d` | `unity_ribbons.*`, `unity_ribbon_sim.*`: ленты в `.wc3fx` (схема **3**), эталонная симуляция, ярусы, `ribbonBudget`, строки отчёта; фикстуры и тесты |
+| `dc50aec` | `tests/unity_ribbon_eval.h`: C++-зеркало GPU-схемы (CPU-источник + Init/Update) и тесты против `RibbonEmitter`, проверка UV по R17 на всех слотах |
+| `407234c` | `Wc3RibbonInit.hlsl`, `Wc3RibbonUpdate.hlsl` (Custom HLSL блоки) |
+| `8430cc0` | `Wc3RibbonSource` (тик ≤ 60 Гц, поза, перенос эмиссии, свойства, событие `Wc3Emit`), данные лент, `Wc3EffectPlayer` шагает ленты и ждёт их в `Release()` |
+| `1116fc0` | Импортёр: `SupportedSchema = 3`, ленты как дочерние `VisualEffect` (версия импортёра 6); `RibbonImportTests`; фикстура `RibbonEffect` в `[.fixtures]` |
+| `06df550` | Генератор `Wc3/Generate Ribbon Templates` (24 шаблона `Ribbon_<mode>_<tier>`), `TemplateTests` для лент |
+
+Проверено в контейнере: C++ `unity_export_test` все **80/80** (3 459 398 проверок), `particle_sim_test` 30/30, `particle_trace_test` 10/10, `[.fixtures]` пишет `RibbonEffect` (ленты `Trail` Add 2×3 и `Wisp` Blend, ярус 128). Синтаксис всех `.cs` пакета и тестбеда — парсер tree-sitter, 0 ошибок. **Не проверено**: компиляция C# и HLSL в Unity, генерация шаблонов, EditMode/PlayMode, кадры.
+
+Что прочитано в исходниках VFX Graph 17.6 и учтено (подробно — в конце плана этапа 3): Initialize полосы раздаёт слоты атомарно, поэтому индекс ребра — `spawnIndexInStrip`; вершина квада полосы строится из `position`, `axisY` и `size`, поэтому блоки пишут центр кромки, ось и высоту; `u` вдоль полосы идёт через `texIndex` в слот `texCoord` (`tilingMode = Custom`).
+
+### 2.4. Что прогнать на Mac для этапа 3
+
+Сначала этап 2 (раздел 2.2): его EditMode/PlayMode ещё ни разу не запускались, и лучше поймать ошибки там до того, как ленты добавят своих.
+
+```bash
+WF=/Volumes/Storage/Projects/WhiteoutFlakes
+TB=$WF/unity/Wc3EffectsTestbed
+cmake --build $WF/build-tests --target unity_export_test
+$WF/build-tests/tests/unity_export_test                       # ожидается 80/80
+WC3FX_FIXTURE_DIR=$TB/Assets/Wc3Fixtures $WF/build-tests/tests/unity_export_test "[.fixtures]"   # появится RibbonEffect
+# В Unity (тестбед): меню Wc3 > Generate Ribbon Templates -> 24 файла VFX/Ribbon_*.vfx; закоммитить их с .meta
+/Users/cheremisov/.unity/bin/unity test $TB --mode EditMode -o /tmp/editmode.xml
+/Users/cheremisov/.unity/bin/unity test $TB --mode PlayMode -o /tmp/playmode.xml
+```
+
+Новые EditMode-тесты: `RibbonImportTests` (4), в `TemplateTests` — `EveryRibbonTemplateExists`, `RibbonTemplatesExposeTheContract`, `RibbonTemplatesKeepTheirSettings`, `RibbonTemplatesBlendByMode`. PlayMode-тестов лент пока нет (Task 8 плана): их стоит писать после первого живого прогона, по ответам на вопросы ниже.
+
+Открытые вопросы, которые решит только живой прогон:
+1. Принимает ли парсер Custom HLSL параметр `int count` и чтение `attributes.spawnIndexInStrip` (если нет: `count` как `float`, индекс — через `spawnIndex − (общее число частиц до события)`).
+2. Порождает ли `Simulate(dt, 1)` сразу после `SendEvent` новые рёбра в том же шаге (иначе голова отстаёт на тик).
+3. Сжатие полосы, когда мёртвые рёбра стоят в начале (сброс эпохой): Initialize идёт раньше Update, и на один тик в полосе могут оказаться старые и новые рёбра вместе; при нехватке ёмкости — потеря новых.
+4. Работает ли `texCoord` при `tilingMode = Custom` и какая кромка получает `uv.y = 1` (если перевёрнута — `swapUV` или знак `axisY` в `Wc3RibbonInit`).
+5. Доступен ли `VFXDataParticle.DataType` из сборки генератора (`Unity.VisualEffectGraph.EditorTests` — дружественная, должна видеть internal).
 
 ## 3. Принятые проектные решения этапа 2 (Rulings R1–R14)
 
@@ -128,7 +170,7 @@ python3 $WF/scripts/unity_frame_compare.py --stats --viewer /tmp/wc3fx-pe2/viewe
 
 ### 4.2. Следующие этапы (по спецификации)
 
-- **Этап 3 — Ленты (Ribbon emitters)**: составить детальный план и реализовать экспорт + VFX Graph шаблон + тесты + покадровое сравнение.
+- **Этап 3 — Ленты (Ribbon emitters)**: код готов (раздел 2.3). Осталось на Mac: генерация шаблонов, EditMode, PlayMode-тесты лент (Task 8 плана), сравнение кадров с вьюером и раздел 2.4.
 - **Этап 4 — PE1, события, пакетный экспорт CLI**:
   - C#-спавнер для PE1 (модельные частицы);
   - перенос событий SPN/SPL/UBR/SND как сигналов;

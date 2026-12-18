@@ -1,4 +1,4 @@
-# WC3 Effects (stages 1-2)
+# WC3 Effects (stages 1-3)
 
 Imports Warcraft III effect models exported by WhiteoutFlakes (`.wc3fx` + FBX + PNGs) as prefabs
 with one URP renderer per WC3 layer, baked animation clips and a `Wc3EffectPlayer`.
@@ -59,10 +59,38 @@ Known limits:
 - An emitter named like another child of its node (a second emitter or an FBX node) gets a `_1` suffix,
   with a warning in the import log.
 
+## Ribbons (Ленты)
+
+Ribbon emitters come in `.wc3fx` schema 3 (schema 2 files still import, without ribbons). Each ribbon is a
+child of its node with a `VisualEffect` on a `Ribbon_<mode>_<tier>` template (a particle strip) and a
+`Wc3RibbonSource`, which the `Wc3EffectPlayer` steps on its clock.
+
+- Modes: Opaque, AlphaKey, Blend, Add, Modulate, Mod2X, drawn by the `Wc3Particle` Shader Graph of PE2.
+  Opaque draws like AlphaKey (cut at alpha 4/255); `report.txt` says so.
+- Animated above, below, alpha, colour, texture slot and visibility, per kept sequence and per global
+  sequence. Rate, life span, gravity, rows and columns are static, as in the viewer.
+- The CPU half of the viewer's tick (pose, clamp, reset, emission carry) runs in `Wc3RibbonSource`; the
+  GPU half (new edges along the swept arc, fall, ageing, retirement) runs in `Wc3RibbonInit.hlsl` and
+  `Wc3RibbonUpdate.hlsl`. Both are checked against the viewer's `RibbonEmitter` by the C++ mirror in
+  `tests/unity_ribbon_eval.h`.
+- A ribbon ticks at most 60 times a second: faster frames add up into one tick, a slower frame is one tick
+  (clamped to 0.5 s). A step longer than the life span clears the trail.
+- `Release()` waits until every ribbon has been quiet for its life span.
+
+Capacity tiers: `Ribbon_<mode>_<128|512|2048|8192>`, picked from the reference peak and
+`(rate + 60) x life span`, with the same 1.15 margin as PE2. The budget is under `ribbonBudget`.
+
+Known limits:
+
+- The ribbon's width ignores the effect root's scale.
+- Not yet run in Unity: see the status document for the open questions (strip compaction after a reset,
+  the Custom texture coordinate, spawn and simulate in one step).
+
 For developers:
 
 - The templates and the `Wc3Particle` Shader Graph are generated in the testbed by
-  `Wc3TemplateGen.GenerateAll` (menu Wc3 > Generate PE2 Templates). A rerun keeps the GUIDs in the
+  `Wc3TemplateGen.GenerateAll` (menu Wc3 > Generate PE2 Templates), the ribbon templates by
+  `Wc3TemplateGen.GenerateRibbons` (menu Wc3 > Generate Ribbon Templates). A rerun keeps the GUIDs in the
   `.meta` files but rewrites the `fileID`s inside the `.vfx` assets, so expect large diffs.
 - The testbed fixtures (`Assets/Wc3Fixtures`, git-ignored) are written by the C++ tests:
   `WC3FX_FIXTURE_DIR=<testbed>/Assets/Wc3Fixtures unity_export_test "[.fixtures]"`.
