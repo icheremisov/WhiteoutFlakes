@@ -79,7 +79,7 @@ python3 $WF/scripts/unity_frame_compare.py --stats --viewer /tmp/wc3fx-pe2/viewe
   --out /tmp/wc3fx-pe2/report.html
 ```
 
-Калибровка: скрипт печатает худшие IoU / цвет / гистограмму и подсказку «худшее × 1.25». Сначала разобрать расхождения по отчёту (маски: белое общее, красное только вьюер, синее только Unity), потом записать пороги в `DEFAULT_MIN_IOU`, `DEFAULT_MAX_COLOR`, `DEFAULT_MAX_HIST` в `scripts/unity_frame_compare.py` с комментарием, на каких данных получены (сейчас там пометка `UNCALIBRATED`). Если есть CASC/MPQ, прогнать 3 реальных эффекта (снаряд, аура, взрыв) тем же путём, ассеты Blizzard не коммитить.
+(Актуальные команды и интерпретатор Python — в разделе 2.6.) Калибровка: скрипт печатает худшие IoU / цвет / гистограмму и подсказку «худшее × 1.25». Сначала разобрать расхождения по отчёту (маски: белое общее, красное только вьюер, синее только Unity), потом записать пороги в `DEFAULT_MIN_IOU`, `DEFAULT_MAX_COLOR`, `DEFAULT_MAX_HIST` в `scripts/unity_frame_compare.py` с комментарием, на каких данных получены (сейчас там пометка `UNCALIBRATED`). Если есть CASC/MPQ, прогнать 3 реальных эффекта (снаряд, аура, взрыв) тем же путём, ассеты Blizzard не коммитить.
 
 ### 2.3. Этап 3 — ленты (облако, 2026-12-18)
 
@@ -147,6 +147,44 @@ rm -rf /tmp/wc3fx-pe2/unity /tmp/wc3fx-pe2/report.html /tmp/wc3fx-pe2/report_mas
   -executeMethod Wc3CaptureRunner.Capture -fixture Pe2CompareEffect -seq Stand -fps 30 -out /tmp/wc3fx-pe2/unity
 python3 $WF/scripts/unity_frame_compare.py --stats --viewer /tmp/wc3fx-pe2/viewer --unity /tmp/wc3fx-pe2/unity \
   --out /tmp/wc3fx-pe2/report.html
+```
+
+### 2.6. Второй прогон `--stats` (2026-12-18): время сошлось, цвет по ячейкам — шум выборки
+
+Результат после 2.5: сдвиг кадров 0 (средний IoU 0.779), кадр 0 — 23 739 / 24 295 px, IoU 0.806; IoU min 0.653 (#57). Падали цвет (59/60, max 198.9 на #51) и гистограмма (59/60, max 0.951 на #15); подсказка предложила только `--min-iou 0.566`.
+
+Разбор. Цвет частиц `Pe2CompareEffect` почти целиком задаёт флипбук `Cells` (красный, зелёный, синий, белый), и ячейка выбирается по возрасту: `headInterval {0, 3, 1}` при `time 0.5` проходит 4 ячейки за первую половину жизни, то есть по 0.175 с у Smoke (жизнь 1.4 с) и по 0.125 с у Glow (1.0 с). При 20 + 14 частиц/с в каждой фазе цвета живут 2–4 частицы, а в одной ячейке сетки 4×4 (128×128 px) — одна-три частицы. Какая из них туда попала, решают случайные скорость, широта и разброс, поэтому два разных розыгрыша дают в одной ячейке зелёный против красного (#51) или красный Glow против белого (#15: оранжевый против жёлтого, разница почти вся в G). Порядок ячеек флипбука и цвета по возрасту в Unity проверяет `ParticlePixelTests.FlipbookCellOrder` (PlayMode, проходит), так что сам маппинг не сломан; по таким кадрам ошибку от шума не отличить, и гейт по ячейкам бессмыслен.
+
+Что изменено:
+1. **Цвет и гистограмма — на уровне распределения.** Каждая сторона берёт свои покрытые пиксели всего кадра и суммирует их по окну из `2 × --window + 1` кадров (по умолчанию 5 → 11 кадров, 0.37 с при 30 fps); `--max-color` — наибольшая разница каналов средних цветов, `--max-hist` — L1 гистограмм яркости. Покрыто только с одной стороны — 255 / 2. `--window 0` — кадр отдельно. Сетка 4×4 осталась в отчёте как информация. В отчёте и в выводе — средние цвета обеих сторон, по ним видно смещение канала, если оно есть.
+2. **Шумовой порог.** `Wc3CaptureRunner -seed N` фиксирует розыгрыш частиц (`resetSeedOnPlay` выключен, `startSeed` от N, `Reinit` перед прогревом). Две съёмки Unity с разными `-seed`, сравнённые между собой, дают разброс, который даёт сам случай; сравнение вьюер–Unity калибруется относительно него.
+
+Калибровка: сначала Unity против Unity (сиды 1 и 2), потом вьюер против Unity (сид 1). Если худшие значения вьюер–Unity не дальше от идеала, чем примерно в 1.5 раза от шумового прогона, это шум: порог = худшее из двух прогонов × 1.25 (для IoU `1 − (1 − худшее) × 1.25`), записать в `DEFAULT_*` с источником. Если заметно хуже шума — это расхождение экспорта, и по средним цветам в отчёте видно, в каком канале. `--min-iou 0.566` по второму прогону уже осмысленный (IoU 0.65–0.88).
+
+Не проверено: `-seed` в Play Mode (что `Reinit` до прогрева ничего не ломает и что два сида дают разные кадры), реальные значения новых метрик.
+
+Python: в системном `python3` на Mac нет numpy и Pillow. Нужен интерпретатор с ними, например отдельное окружение:
+
+```bash
+python3 -m venv /tmp/wc3fx-venv && /tmp/wc3fx-venv/bin/pip install numpy pillow
+PY=/tmp/wc3fx-venv/bin/python    # или тот Python с numpy, которым уже запускали --stats
+```
+
+Перезапуск (после `git pull --rebase`; кадры вьюера прежние):
+
+```bash
+WF=/Volumes/Storage/Projects/WhiteoutFlakes
+TB=$WF/unity/Wc3EffectsTestbed
+UNITY=/Applications/Unity/Hub/Editor/<версия>/Unity.app/Contents/MacOS/Unity
+for s in 1 2; do
+  rm -rf /tmp/wc3fx-pe2/unity_s$s
+  $UNITY -batchmode -projectPath $TB -executeMethod Wc3CaptureRunner.Capture \
+    -fixture Pe2CompareEffect -seq Stand -fps 30 -seed $s -out /tmp/wc3fx-pe2/unity_s$s
+done
+$PY $WF/scripts/unity_frame_compare.py --stats --viewer /tmp/wc3fx-pe2/unity_s1 --unity /tmp/wc3fx-pe2/unity_s2 \
+  --out /tmp/wc3fx-pe2/floor.html                 # шум: Unity против Unity
+$PY $WF/scripts/unity_frame_compare.py --stats --viewer /tmp/wc3fx-pe2/viewer --unity /tmp/wc3fx-pe2/unity_s1 \
+  --out /tmp/wc3fx-pe2/report.html                # вьюер против Unity
 ```
 
 ## 3. Принятые проектные решения этапа 2 (Rulings R1–R14)
