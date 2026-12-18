@@ -106,10 +106,10 @@ namespace Wc3Effects.Tests
                     if (Math.Abs(alive - want) > 1)
                         failures.Add($"{emitters[j].name} at step {k}: {alive} alive, reference {want}");
                 }
-                if ((k + 1) % reference.sampleEvery == 0)
+                if (k % reference.sampleEvery == 0)
                     for (var j = 0; j < spawners.Length; j++)
                     {
-                        var sample = emitters[j].samples[(k + 1) / reference.sampleEvery - 1];
+                        var sample = emitters[j].samples[k / reference.sampleEvery];
                         var alive = spawners[j].Alive;
                         if (alive.Count == 0 || alive.Count != sample.countSeed0)
                             continue;
@@ -237,9 +237,9 @@ namespace Wc3Effects.Tests
             foreach (var want in new[] { 339625928u, 1143086283u, 4040465878u, 245620801u })
                 Assert.AreEqual(want, rnd.NextU32());
             var q = new Wc3Random(12345);
-            Assert.AreEqual(0.655770242f, q.Real());
-            Assert.AreEqual(-0.209654689f, q.Reals());
             Assert.AreEqual(26u, q.Dice(32));
+            Assert.AreEqual(-0.209654689f, q.Reals());
+            Assert.AreEqual(0.655770242f, q.Real());
         }
     }
 }

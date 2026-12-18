@@ -246,7 +246,15 @@ namespace Wc3Effects
             if (q < 0 || q >= e.sequences.Length)
                 return fallback;
             var own = pick(e.sequences[q]);
-            return own != null && own.length > 0 ? own.Evaluate(Wc3EmitterBinder.Ms(player.Time)) : fallback;
+            if (own == null || own.length == 0)
+                return fallback;
+            // The viewer's PE1 state takes the loop frame as elapsed % length; the same whole-ms boundary as events.
+            var time = Wc3EmitterBinder.Ms(player.Time);
+            var seq = player.Data.sequences[q];
+            var lengthMs = Wc3EffectPlayer.WholeMs(seq.length);
+            if (seq.loop && lengthMs > 0)
+                time = (Wc3EffectPlayer.WholeMs(time) % lengthMs) / 1000f;
+            return own.Evaluate(time);
         }
 
         /// <summary>A WC3 direction in Unity axes: (x, y, z) to (-y, z, x), as the export maps every node.</summary>

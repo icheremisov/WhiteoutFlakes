@@ -523,8 +523,8 @@ namespace Wc3Effects.Tests
             var path = FxPath(dir, "Pe2BlendEffect");
             var text = File.ReadAllText(path);
             StringAssert.Contains("\"emitters\":[{", text);
-            StringAssert.Contains("\"schemaVersion\":3", text);
-            File.WriteAllText(path, text.Replace("\"schemaVersion\":3", "\"schemaVersion\":1"));
+            StringAssert.Contains("\"schemaVersion\":4", text);
+            File.WriteAllText(path, text.Replace("\"schemaVersion\":4", "\"schemaVersion\":1"));
             AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
 
             var prefab = Import(dir, "Pe2BlendEffect");

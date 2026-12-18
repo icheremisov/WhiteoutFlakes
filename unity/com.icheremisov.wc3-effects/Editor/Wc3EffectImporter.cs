@@ -393,7 +393,7 @@ namespace Wc3Effects.Editor
         }
 
         /// <summary><paramref name="relative"/> (forward slashes, maybe <c>../</c>) from folder <paramref name="dir"/>, as a project path.</summary>
-        internal static string ProjectPath(string dir, string relative)
+        public static string ProjectPath(string dir, string relative)
         {
             var parts = new List<string>(dir.Replace('\\', '/').Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries));
             foreach (var part in relative.Replace('\\', '/').Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries))

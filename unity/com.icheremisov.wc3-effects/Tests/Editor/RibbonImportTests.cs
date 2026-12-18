@@ -88,7 +88,7 @@ namespace Wc3Effects.Tests
         {
             var prefab = Import();
             var fx = JsonUtility.FromJson<FxDto>(File.ReadAllText(FxPath));
-            Assert.AreEqual(3, fx.schemaVersion);
+            Assert.AreEqual(4, fx.schemaVersion);
             Assert.AreEqual(2, fx.ribbons.Length, "Trail and Wisp");
             var data = AssetDatabase.LoadAllAssetsAtPath(FxPath).OfType<Wc3EffectData>().Single();
             Assert.AreEqual(2, data.ribbons.Length);
