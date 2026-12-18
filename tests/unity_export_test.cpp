@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "cli/cli_options.h"
+#include "export/unity/unity_children.h"
 #include "export/unity/unity_clips.h"
 #include "export/unity/unity_curves.h"
 #include "export/unity/unity_emitters.h"
@@ -70,6 +71,7 @@
 #include <map>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -4090,4 +4092,90 @@ TEST_CASE("events: the player's firing equals the viewer's on every clip and clo
                 CHECK(fired > 0);
         }
     }
+}
+
+TEST_CASE("child packages: keys, identities and relative paths", "[unity][children]") {
+    std::set<std::string> taken;
+    CHECK(ChildKey("Effects\\Blood.mdx", taken) == "Blood");
+    CHECK(ChildKey("Other/blood.MDL", taken) == "blood_2");
+    CHECK(ChildKey("Weird Name!.mdx", taken) == "Weird_Name_");
+    CHECK(ChildKey("", taken) == "child");
+    CHECK(ChildIdentity("Effects/Blood.MDL") == "effects\\blood.mdx");
+    CHECK(ChildIdentity("effects\\blood.mdx") == ChildIdentity("Effects/Blood.MDL"));
+    CHECK(RelativePackagePath("Blood", true) == "children/Blood/Blood.wc3fx");
+    CHECK(RelativePackagePath("Blood", false) == "../Blood/Blood.wc3fx");
+}
+
+TEST_CASE("child packages: chains, duplicates, cycles, MDL, missing and stale", "[unity][children]") {
+    TempDir temp;
+    // An earlier export's child and a folder of the user's.
+    fs::create_directories(temp.path / "children" / "Stale");
+    {
+        std::ofstream(temp.path / "children" / "Stale" / "Stale.wc3fx") << R"({"generator":"WhiteoutFlakes"})";
+        fs::create_directories(temp.path / "children" / "Mine");
+        std::ofstream(temp.path / "children" / "Mine" / "notes.txt") << "keep";
+    }
+
+    Exported e(uf::SpawnerEffect(
+        {"Effects\\B.mdx", "Other\\B.mdx", "Effects\\Missing.mdx", "effects/b.mdl"}, {"other"}));
+    mdx::Writer writer;
+    e.provider.files["Textures\\Quad.blp"] = uf::SolidPng();
+    e.provider.files["Splats\\SpawnData.slk"] = uf::SpawnDataSlk();
+    // B spawns C, an MDL; C spawns B again, spelled otherwise.
+    e.provider.files["Effects\\B.mdx"] = writer.write(uf::SpawnerEffect({"Effects\\C.mdl"}));
+    e.provider.files["Effects\\C.mdl"] =
+        writer.write(uf::SpawnerEffect({"Effects\\b.MDX"}), mdx::MDLXFormat::MDL);
+    e.provider.files["Other\\B.mdx"] = writer.write(uf::SpawnerEffect({}));
+    e.provider.files["Objects\\Other.mdx"] = writer.write(uf::QuadEffect());
+    const UnityExportResult result = Export(e, temp.path);
+    INFO(result.error);
+    REQUIRE(result.ok);
+
+    std::vector<std::string> folders;
+    for (const fs::path& folder : result.children)
+        folders.push_back(fs::relative(folder, temp.path).generic_string());
+    // In the order finished: C before B, which spawns it.
+    CHECK(folders == std::vector<std::string>{"children/C", "children/B", "children/B_2", "children/Other"});
+    CHECK_FALSE(fs::exists(temp.path / "children" / "Stale"));
+    CHECK(fs::exists(temp.path / "children" / "Mine" / "notes.txt"));
+
+    const json::Value root = ReadJson(temp.path / "quad.wc3fx");
+    const json::Value& pe1 = root.arrayOf("pe1");
+    REQUIRE(pe1.size() == 4);
+    CHECK(pe1.at(0).stringOf("child") == "children/B/B.wc3fx");
+    CHECK(pe1.at(1).stringOf("child") == "children/B_2/B_2.wc3fx");
+    CHECK(pe1.at(2).find("child") == nullptr);
+    CHECK(pe1.at(3).stringOf("child") == "children/B/B.wc3fx");
+    CHECK(root.arrayOf("events").at(0).stringOf("child") == "children/Other/Other.wc3fx");
+    // Root -> B -> C, and C's way back is cut.
+    CHECK(root.find("pe1Budget")->u32Of("depth") == 3);
+
+    const json::Value b = ReadJson(temp.path / "children" / "B" / "B.wc3fx");
+    CHECK(b.arrayOf("pe1").at(0).stringOf("child") == "../C/C.wc3fx");
+    CHECK(fs::exists(temp.path / "children" / "B" / "B.fbx"));
+    CHECK(fs::exists(temp.path / "children" / "B" / "textures"));
+    const json::Value c = ReadJson(temp.path / "children" / "C" / "C.wc3fx");
+    CHECK(c.arrayOf("pe1").at(0).find("child") == nullptr);
+    const auto lineIn = [](const json::Value& doc, const std::string& line) {
+        const json::Value& lines = doc.arrayOf("report");
+        for (std::size_t i = 0; i < lines.size(); ++i)
+            if (lines.at(i).asString() == line)
+                return true;
+        return false;
+    };
+    CHECK(lineIn(c, "child PE1 Spawn0: spawns 'Effects\\b.MDX', which spawns this model: the cycle is cut here; "
+                    "the viewer stops it at depth 3"));
+
+    const auto has = [&](const std::string& line) {
+        return std::find(result.report.begin(), result.report.end(), line) != result.report.end();
+    };
+    CHECK(has("child PE1 Spawn2: 'Effects\\Missing.mdx' not found: nothing spawns in Unity"));
+    CHECK(has("child B: written from 'Effects\\B.mdx'"));
+    CHECK(has("child B_2: written from 'Other\\B.mdx'"));
+
+    // A second export into the same folder writes the same children and nothing more.
+    const UnityExportResult again = Export(e, temp.path);
+    REQUIRE(again.ok);
+    CHECK(again.children.size() == 4);
+    CHECK(fs::exists(temp.path / "children" / "Mine" / "notes.txt"));
 }

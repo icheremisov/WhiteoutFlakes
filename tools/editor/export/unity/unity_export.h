@@ -21,6 +21,9 @@ struct UnityExportResult {
     std::filesystem::path folder;
     /// What the package leaves out; the same lines are in `report.txt`.
     std::vector<std::string> report;
+    /// The child packages written, `children/<Key>/` of the folder; a child before
+    /// the one that spawns it.
+    std::vector<std::filesystem::path> children;
     std::string error;
 };
 

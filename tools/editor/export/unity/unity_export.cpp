@@ -1,4 +1,5 @@
 #include "unity_export.h"
+#include "unity_children.h"
 #include "unity_clips.h"
 #include "unity_emitters.h"
 #include "unity_events.h"
@@ -230,9 +231,109 @@ json::Value GeosetsJson(const UnityNodeTable& table) {
     return geosets;
 }
 
-} // namespace
+/// The packages one export writes besides the root's (R26).
+struct ChildChain {
+    std::filesystem::path root;
+    /// Identity -> the key and the tree of a package written.
+    std::map<std::string, std::pair<std::string, Pe1Tree>> written;
+    /// Identity -> why it was not.
+    std::map<std::string, std::string> failed;
+    std::set<std::string> taken;
+    /// The identities being written, outermost first.
+    std::vector<std::string> stack;
+    std::vector<std::filesystem::path> folders;
+};
 
-UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityExportOptions& options) {
+struct ChildRef {
+    std::string path;
+    Pe1Tree tree;
+};
+
+UnityExportResult ExportPackage(const ExportSubject& subject, const UnityExportOptions& options, ChildChain& chain,
+                                Pe1Tree& tree);
+
+/// The package of the model @p source spawns, written the first time it is asked
+/// for; @p who names the spawner in the report. Empty when it is not written: not
+/// found, unparsable, failed, or an ancestor of this package (a cycle, cut here).
+std::optional<ChildRef> ChildPackage(const std::string& source, const std::string& who, const ExportSubject& parent,
+                                     const UnityExportOptions& options, ChildChain& chain, UnityReport& report) {
+    const bool fromRoot = chain.stack.size() == 1;
+    const std::string identity = ChildIdentity(source);
+    if (std::find(chain.stack.begin(), chain.stack.end(), identity) != chain.stack.end()) {
+        report.Add("child", who,
+                   "spawns '" + source + "', which spawns this model: the cycle is cut here; the viewer stops it at depth 3");
+        return std::nullopt;
+    }
+    if (const auto done = chain.written.find(identity); done != chain.written.end())
+        return ChildRef{RelativePackagePath(done->second.first, fromRoot), done->second.second};
+    if (const auto failed = chain.failed.find(identity); failed != chain.failed.end()) {
+        report.Add("child", who, "'" + source + "' " + failed->second + ": nothing spawns in Unity");
+        return std::nullopt;
+    }
+    if (parent.provider == nullptr) {
+        report.Add("child", who, "'" + source + "' has no content to read it from: nothing spawns in Unity");
+        return std::nullopt;
+    }
+    std::string error;
+    std::optional<mdx::Model> model = ReadChildModel(*parent.provider, source, error);
+    if (!model) {
+        chain.failed[identity] = error;
+        report.Add("child", who, "'" + source + "' " + error + ": nothing spawns in Unity");
+        return std::nullopt;
+    }
+    const std::string key = ChildKey(source, chain.taken);
+    io::MdxModelAdapter adapter(std::move(*model), {}, parent.provider);
+    ExportSubject child;
+    child.source = &adapter;
+    child.provider = parent.provider;
+    child.outPath = chain.root / kChildFolder / io::FsPathFromUtf8(key);
+    child.modelName = key;
+    // The clips picked are the root's; a child keeps all of its own.
+    UnityExportOptions childOptions = options;
+    childOptions.clips.clear();
+    Pe1Tree tree;
+    chain.stack.push_back(identity);
+    const UnityExportResult made = ExportPackage(child, childOptions, chain, tree);
+    chain.stack.pop_back();
+    if (!made.ok) {
+        chain.failed[identity] = "was not written (" + made.error + ")";
+        report.Add("child", who, "'" + source + "' " + chain.failed[identity] + ": nothing spawns in Unity");
+        return std::nullopt;
+    }
+    chain.written[identity] = {key, tree};
+    chain.folders.push_back(child.outPath);
+    report.Add("child", key, "written from '" + source + "'");
+    return ChildRef{RelativePackagePath(key, fromRoot), tree};
+}
+
+/// Removes the child packages an earlier export wrote under @p root, so a model
+/// that no longer spawns one leaves none behind; nothing else is touched.
+void RemoveStaleChildren(const std::filesystem::path& root) {
+    const std::filesystem::path folder = root / kChildFolder;
+    std::error_code ec;
+    if (!std::filesystem::is_directory(folder, ec))
+        return;
+    std::vector<std::filesystem::path> stale;
+    for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
+        if (!entry.is_directory())
+            continue;
+        const std::filesystem::path wc3fx = entry.path() / (entry.path().filename().string() + ".wc3fx");
+        std::ifstream in(wc3fx, std::ios::binary);
+        if (!in)
+            continue;
+        const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+        const json::ParseResult parsed = json::Parse(text);
+        if (parsed.ok() && parsed.value->stringOf("generator") == "WhiteoutFlakes")
+            stale.push_back(entry.path());
+    }
+    for (const auto& path : stale)
+        std::filesystem::remove_all(path, ec);
+    if (std::filesystem::is_empty(folder, ec))
+        std::filesystem::remove(folder, ec);
+}
+
+UnityExportResult ExportPackage(const ExportSubject& subject, const UnityExportOptions& options, ChildChain& chain,
+                                Pe1Tree& tree) {
     UnityExportResult result;
     result.folder = subject.outPath;
     const auto* adapter = dynamic_cast<const io::MdxModelAdapter*>(subject.source);
@@ -404,9 +505,22 @@ UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityEx
     doc.set("ribbonBudget", RibbonBudget(ribbons, ribbonReference, report));
     std::vector<UnityPe1> pe1 = BuildPe1(*adapter, nodeTable, space, report, options);
     const Pe1ReferenceSet pe1Reference = SimulatePe1Reference(*adapter, pe1, space, options.reference ? 8 : 1, options);
-    doc.set("pe1", Pe1Json(pe1));
-    ReportPe1Budget(pe1, pe1Reference, {}, report, doc);
     std::vector<UnityEvent> events = BuildEvents(*adapter, nodeTable, subject.provider, report, options);
+    std::vector<Pe1Tree> childTrees(pe1.size());
+    for (usize i = 0; i < pe1.size(); ++i) {
+        if (pe1[i].model.empty())
+            continue;
+        if (const auto child = ChildPackage(pe1[i].model, "PE1 " + pe1[i].name, subject, options, chain, report)) {
+            pe1[i].child = child->path;
+            childTrees[i] = child->tree;
+        }
+    }
+    for (UnityEvent& event : events)
+        if (!event.model.empty())
+            if (const auto child = ChildPackage(event.model, "event " + event.name, subject, options, chain, report))
+                event.child = child->path;
+    doc.set("pe1", Pe1Json(pe1));
+    tree = ReportPe1Budget(pe1, pe1Reference, childTrees, report, doc);
     doc.set("events", EventsJson(events));
     doc.set("cameras", CamerasJson(source, const_cast<io::MdxModelAdapter*>(adapter)->GetCameraPresets(), space, report));
     json::Value lines = json::Value::array();
@@ -446,6 +560,19 @@ UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityEx
     }
     result.report = report.Lines();
     result.ok = true;
+    return result;
+}
+
+} // namespace
+
+UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityExportOptions& options) {
+    ChildChain chain;
+    chain.root = subject.outPath;
+    chain.stack.push_back({});
+    RemoveStaleChildren(subject.outPath);
+    Pe1Tree tree;
+    UnityExportResult result = ExportPackage(subject, options, chain, tree);
+    result.children = std::move(chain.folders);
     return result;
 }
 

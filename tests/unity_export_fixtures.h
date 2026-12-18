@@ -1200,4 +1200,24 @@ inline std::vector<u8> SpawnDataSlk() {
     return std::vector<u8>(text.begin(), text.end());
 }
 
+/// QuadEffect with one PE1 per path of @p children under the root (`Spawn0`,
+/// `Spawn1`, ... from object id 1) and, for each id of @p spawnEvents, an SPN
+/// event keyed on Stand's first ms after them.
+inline mdx::Model SpawnerEffect(const std::vector<std::string>& children,
+                                const std::vector<std::string>& spawnEvents = {}) {
+    mdx::Model model = QuadEffect();
+    u32 id = 1;
+    for (const std::string& child : children) {
+        const std::string name = "Spawn" + std::to_string(id - 1);
+        model.particleEmitters.push_back(FixturePe1(name.c_str(), id++, 0, child.c_str()));
+        model.pivotPoints.push_back(Vector3f{0, 0, 10});
+    }
+    for (const std::string& spn : spawnEvents) {
+        const std::string name = "SPNx" + spn;
+        model.eventObjects.push_back(FixtureEvent(name.c_str(), id++, 0, {333}));
+        model.pivotPoints.push_back(Vector3f{0, 0, 20});
+    }
+    return model;
+}
+
 } // namespace unity_fixtures
