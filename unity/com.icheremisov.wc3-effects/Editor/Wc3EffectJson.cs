@@ -97,6 +97,22 @@ namespace Wc3Effects.Editor
             public List<EmitterParams> globalSequences = new();
         }
 
+        /// <summary>One curve per live parameter of a ribbon; an empty array when the exporter wrote none.</summary>
+        public class RibbonParams
+        {
+            public Vector4[] above, below, alpha, colorR, colorG, colorB, slot, visible;
+        }
+
+        public class Ribbon
+        {
+            /// <summary><c>node</c> is the ribbon's own node; <c>mode</c> its blend as the exporter names it.</summary>
+            public string name, node, mode, template;
+            public int shaderMode, texture = -1, priorityPlane, rows = 1, cols = 1, tier;
+            public float rate, lifeSpan, gravity;
+            public List<RibbonParams> sequences = new();
+            public List<RibbonParams> globalSequences = new();
+        }
+
         public class Camera
         {
             public string name;
@@ -112,7 +128,7 @@ namespace Wc3Effects.Editor
         /// <summary>0 when the document carries none.</summary>
         public int schemaVersion;
         /// <summary>The newest <see cref="schemaVersion"/> this reader understands.</summary>
-        public const int SupportedSchema = 2;
+        public const int SupportedSchema = 3;
         public List<Texture> textures = new();
         public List<Node> nodes = new();
         public List<Geoset> geosets = new();
@@ -120,6 +136,7 @@ namespace Wc3Effects.Editor
         public List<Sequence> globalSequences = new();
         public List<Layer> layers = new();
         public List<Emitter> emitters = new();
+        public List<Ribbon> ribbons = new();
         public List<Camera> cameras = new();
         public List<string> report = new();
 
@@ -186,6 +203,10 @@ namespace Wc3Effects.Editor
             if (fx.schemaVersion >= 2)
                 foreach (var o in Objs(root, "emitters"))
                     fx.emitters.Add(ReadEmitter(o));
+            // Ribbons arrived with schema 3.
+            if (fx.schemaVersion >= 3)
+                foreach (var o in Objs(root, "ribbons"))
+                    fx.ribbons.Add(ReadRibbon(o));
             foreach (var o in Objs(root, "cameras"))
                 fx.cameras.Add(new Camera
                 {
@@ -260,6 +281,39 @@ namespace Wc3Effects.Editor
                 rate = ReadKeys(o, "rate"), speed = ReadKeys(o, "speed"), variation = ReadKeys(o, "variation"),
                 latitude = ReadKeys(o, "latitude"), gravity = ReadKeys(o, "gravity"), width = ReadKeys(o, "width"),
                 length = ReadKeys(o, "length"), visible = ReadKeys(o, "visible"),
+            };
+
+        static Ribbon ReadRibbon(Dictionary<string, object> o)
+        {
+            var r = new Ribbon
+            {
+                name = Str(o, "name"),
+                node = Str(o, "node"),
+                mode = Str(o, "mode"),
+                template = Str(o, "template"),
+                shaderMode = Int(o, "shaderMode"),
+                texture = Int(o, "texture", -1),
+                priorityPlane = Int(o, "priorityPlane"),
+                rows = Int(o, "rows", 1),
+                cols = Int(o, "cols", 1),
+                tier = Int(o, "tier"),
+                rate = Num(o, "rate"),
+                lifeSpan = Num(o, "lifeSpan"),
+                gravity = Num(o, "gravity"),
+            };
+            foreach (var p in Objs(o, "sequences"))
+                r.sequences.Add(ReadRibbonParams(p));
+            foreach (var p in Objs(o, "globalSequences"))
+                r.globalSequences.Add(ReadRibbonParams(p));
+            return r;
+        }
+
+        static RibbonParams ReadRibbonParams(Dictionary<string, object> o) =>
+            new()
+            {
+                above = ReadKeys(o, "above"), below = ReadKeys(o, "below"), alpha = ReadKeys(o, "alpha"),
+                colorR = ReadKeys(o, "colorR"), colorG = ReadKeys(o, "colorG"), colorB = ReadKeys(o, "colorB"),
+                slot = ReadKeys(o, "slot"), visible = ReadKeys(o, "visible"),
             };
 
         static Vector4[] ReadKeys(Dictionary<string, object> o, string key) =>

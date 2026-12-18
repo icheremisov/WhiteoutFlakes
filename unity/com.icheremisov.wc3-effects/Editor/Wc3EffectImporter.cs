@@ -16,7 +16,7 @@ namespace Wc3Effects.Editor
     /// same name and the PNGs in <c>textures/</c>: one Renderer per WC3 layer, its materials, the clips.
     /// </summary>
     // Imported after the FBX and the PNGs, which it reads.
-    [ScriptedImporter(5, "wc3fx", 1000)]
+    [ScriptedImporter(6, "wc3fx", 1000)]
     public class Wc3EffectImporter : ScriptedImporter
     {
         // Team colour is baked into the exported PNGs and WC3_REPLACEABLE is never enabled on them, so
@@ -121,6 +121,8 @@ namespace Wc3Effects.Editor
 
             var emitterBinders = new List<(Wc3EmitterBinder binder, int index)>();
             data.emitters = BuildEmitters(fx, nodes, textures, root.transform, background, emitterBinders);
+            var ribbonSources = new List<(Wc3RibbonSource source, int index)>();
+            data.ribbons = BuildRibbons(fx, nodes, textures, root.transform, background, ribbonSources);
 
             data.sequences = fx.sequences
                 .Select((s, i) => MakeSequence(s, $"clip{i}", fx, nodes, renderers, root.transform)).ToArray();
@@ -178,6 +180,13 @@ namespace Wc3Effects.Editor
                 bso.FindProperty("data").objectReferenceValue = data;
                 bso.FindProperty("index").intValue = index;
                 bso.ApplyModifiedPropertiesWithoutUndo();
+            }
+            foreach (var (source, index) in ribbonSources)
+            {
+                var rso = new SerializedObject(source);
+                rso.FindProperty("data").objectReferenceValue = data;
+                rso.FindProperty("index").intValue = index;
+                rso.ApplyModifiedPropertiesWithoutUndo();
             }
 
             ctx.AddObjectToAsset("data", data);
@@ -272,6 +281,95 @@ namespace Wc3Effects.Editor
             }
             return result;
         }
+
+        // One child per ribbon under its own node, at the node's origin: the template's VisualEffect, its
+        // static properties and a source. The trail is laid in world space, so the child only carries the
+        // pose. Without the template there is only the data (and a warning).
+        Wc3EffectData.Ribbon[] BuildRibbons(Wc3EffectJson fx, Transform[] nodes, Texture2D[] textures,
+            Transform root, float background, List<(Wc3RibbonSource, int)> sources)
+        {
+            var result = new Wc3EffectData.Ribbon[fx.ribbons.Count];
+            for (var i = 0; i < fx.ribbons.Count; ++i)
+            {
+                var r = fx.ribbons[i];
+                var nodeIndex = fx.nodes.FindIndex(n => n.name == r.node);
+                var parent = nodeIndex >= 0 ? nodes[nodeIndex] : null;
+                if (parent == null)
+                {
+                    Warn($"ribbon {r.name}: node '{r.node}' is not in the FBX; it hangs from the root");
+                    parent = root;
+                }
+                var childName = r.name;
+                for (var n = 1; HasChild(parent, childName); ++n)
+                    childName = $"{r.name}_{n}";
+                if (childName != r.name)
+                    Warn($"ribbon {r.name}: another object of that name hangs from '{parent.name}'; renamed {childName}");
+                var go = new GameObject(childName);
+                var t = go.transform;
+                t.SetParent(parent, false);
+                t.localPosition = Vector3.zero;
+                t.localRotation = Quaternion.identity;
+                t.localScale = Vector3.one;
+
+                var assetPath = TemplateFolder + r.template + ".vfx";
+                ctx.DependsOnSourceAsset(assetPath);
+                var asset = AssetDatabase.LoadAssetAtPath<VisualEffectAsset>(assetPath);
+                if (asset == null)
+                    Warn($"ribbon {r.name}: VFX template {assetPath} not found; the ribbon has no VisualEffect");
+                else
+                    SetUpRibbon(go, asset, r, TextureFor(r.texture, textures, $"ribbon {r.name}"), background);
+
+                var source = go.AddComponent<Wc3RibbonSource>();
+                sources.Add((source, i));
+
+                result[i] = new Wc3EffectData.Ribbon
+                {
+                    name = childName,
+                    path = AnimationUtility.CalculateTransformPath(t, root),
+                    template = r.template,
+                    mode = r.mode,
+                    shaderMode = r.shaderMode,
+                    rows = r.rows,
+                    cols = r.cols,
+                    priorityPlane = r.priorityPlane,
+                    tier = r.tier,
+                    rate = r.rate,
+                    lifeSpan = r.lifeSpan,
+                    gravity = r.gravity,
+                    sequences = r.sequences.Select(MakeRibbonParams).ToArray(),
+                    globalSequences = r.globalSequences.Select(MakeRibbonParams).ToArray(),
+                };
+            }
+            return result;
+        }
+
+        void SetUpRibbon(GameObject go, VisualEffectAsset asset, Wc3EffectJson.Ribbon r, Texture2D texture,
+            float background)
+        {
+            var vfx = go.AddComponent<VisualEffect>();
+            vfx.visualEffectAsset = asset;
+            if (texture != null)
+                vfx.SetTexture("Wc3Texture", texture);
+            // The strip's u runs along its length, so the flip book goes as (rows, cols) (R17).
+            vfx.SetVector2("Wc3FlipBook", new Vector2(r.rows, r.cols));
+            vfx.SetFloat("Wc3GammaB", background);
+            vfx.SetFloat("Wc3Life", Mathf.Max(r.lifeSpan, 0.25f));
+            vfx.SetFloat("Wc3Gravity", r.gravity);
+
+            if (go.TryGetComponent<VFXRenderer>(out var renderer))
+                renderer.sortingOrder = r.priorityPlane;
+            else
+                Warn($"ribbon {r.name}: no VFXRenderer to carry priorityPlane {r.priorityPlane}");
+        }
+
+        static Wc3EffectData.RibbonParams MakeRibbonParams(Wc3EffectJson.RibbonParams p) =>
+            new()
+            {
+                above = MakeCurve(p.above, null), below = MakeCurve(p.below, null),
+                alpha = MakeCurve(p.alpha, null), colorR = MakeCurve(p.colorR, null),
+                colorG = MakeCurve(p.colorG, null), colorB = MakeCurve(p.colorB, null),
+                slot = MakeCurve(p.slot, null), visible = MakeCurve(p.visible, null),
+            };
 
         void SetUpEffect(GameObject go, VisualEffectAsset asset, Wc3EffectJson.Emitter e, Texture2D texture,
             float background, float unitScale)

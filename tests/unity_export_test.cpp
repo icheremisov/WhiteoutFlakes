@@ -2240,6 +2240,7 @@ TEST_CASE("unity fixtures are written", "[.fixtures]") {
     fixtures.push_back({"Pe2SingleEffect", uf::Pe2SingleEffect()});
     fixtures.push_back({"Pe2OrientEffect", uf::Pe2OrientEffect()});
     fixtures.push_back({"Pe2CompareEffect", uf::Pe2CompareEffect()});
+    fixtures.push_back({"RibbonEffect", uf::RibbonEffect()});
 
     const textures::Texture gradient = uf::GradientTexture();
     const textures::Texture cells = uf::CellsTexture();

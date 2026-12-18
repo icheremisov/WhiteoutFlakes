@@ -18,7 +18,7 @@ namespace Wc3Effects.Tests
         {
             Assert.AreEqual(0, Wc3Effects.Editor.Wc3EffectJson.Parse("{}").schemaVersion);
             Assert.AreEqual(2, Wc3Effects.Editor.Wc3EffectJson.Parse("{\"schemaVersion\": 2}").schemaVersion);
-            Assert.AreEqual(2, Wc3Effects.Editor.Wc3EffectJson.SupportedSchema);
+            Assert.AreEqual(3, Wc3Effects.Editor.Wc3EffectJson.SupportedSchema);
         }
 
         const string Fixtures = "Assets/Wc3Fixtures";
@@ -523,8 +523,8 @@ namespace Wc3Effects.Tests
             var path = FxPath(dir, "Pe2BlendEffect");
             var text = File.ReadAllText(path);
             StringAssert.Contains("\"emitters\":[{", text);
-            StringAssert.Contains("\"schemaVersion\":2", text);
-            File.WriteAllText(path, text.Replace("\"schemaVersion\":2", "\"schemaVersion\":1"));
+            StringAssert.Contains("\"schemaVersion\":3", text);
+            File.WriteAllText(path, text.Replace("\"schemaVersion\":3", "\"schemaVersion\":1"));
             AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
 
             var prefab = Import(dir, "Pe2BlendEffect");
