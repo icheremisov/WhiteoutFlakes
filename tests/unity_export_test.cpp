@@ -2231,6 +2231,7 @@ TEST_CASE("unity fixtures are written", "[.fixtures]") {
     fixtures.push_back({"Pe2PixelEffect", uf::Pe2PixelEffect()});
     fixtures.push_back({"Pe2SingleEffect", uf::Pe2SingleEffect()});
     fixtures.push_back({"Pe2OrientEffect", uf::Pe2OrientEffect()});
+    fixtures.push_back({"Pe2CompareEffect", uf::Pe2CompareEffect()});
 
     const textures::Texture gradient = uf::GradientTexture();
     const textures::Texture cells = uf::CellsTexture();
@@ -3076,6 +3077,35 @@ TEST_CASE("tier covers the peak", "[unity]") {
     AssignTiers(emitters, ref, report);
     CHECK(emitters[0].tier == 512);
     CHECK(report.Lines().empty());
+}
+
+TEST_CASE("pe2 compare fixture holds what the frame comparison needs", "[unity]") {
+    TempDir temp;
+    const mdx::Model model = uf::Pe2CompareEffect();
+    const Pe2Export x = ExportPe2(model, temp.path);
+    REQUIRE(x.doc.arrayOf("cameras").size() == 1);
+    const json::Value& emitters = x.doc.arrayOf("emitters");
+    REQUIRE(emitters.size() == 2);
+    const json::Value& smoke = emitters.at(0);
+    const json::Value& glow = emitters.at(1);
+    CHECK(smoke.stringOf("node") == "Smoke");
+    CHECK(smoke.stringOf("blend") == "Blend");
+    CHECK(smoke.boolOf("headOn"));
+    CHECK_FALSE(smoke.boolOf("tailOn"));
+    CHECK(smoke.boolOf("modelSpace"));
+    CHECK(glow.stringOf("blend") == "Additive");
+    CHECK(glow.boolOf("headOn"));
+    CHECK(glow.boolOf("tailOn"));
+    CHECK_FALSE(glow.boolOf("modelSpace"));
+    for (const json::Value* e : {&smoke, &glow}) {
+        CHECK(e->u32Of("rows") == 2);
+        CHECK(e->u32Of("cols") == 2);
+    }
+    // Both hang off the moving bone; the quad sits behind the camera.
+    CHECK(model.particleEmitters2[0].node.parentId == 1);
+    CHECK(model.particleEmitters2[1].node.parentId == 1);
+    for (const Vector3f& v : model.geosets[0].vertexPositions)
+        CHECK(v.y < model.cameras[0].position.y);
 }
 
 TEST_CASE("capacity above the top tier warns and clamps", "[unity]") {

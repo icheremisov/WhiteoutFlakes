@@ -893,4 +893,87 @@ inline mdx::Model Pe2OrientEffect() {
     return model;
 }
 
+/// The model for the statistical frame comparison of particles: CompareEffect's
+/// camera `Camera01`, QuadEffect's quad moved behind the camera so only particles
+/// show, and one sequence `Stand` (0-2000, looping) that slides bone `Mover` (1)
+/// along x from -60 to 60 and back. Under it, both on the `kCellsTexture` 2x2
+/// flipbook: `Smoke` (2), Blend, head only, in model space, so it rides with the
+/// bone; `Glow` (3), Additive, head and tail, in world space, so it trails behind.
+inline mdx::Model Pe2CompareEffect() {
+    using I = mdx::InterpolationType;
+    mdx::Model model = QuadEffect();
+    model.modelName = "pe2_compare_effect";
+    model.sequences.clear();
+    mdx::Sequence stand;
+    stand.name = "Stand";
+    stand.intervalStart = 0;
+    stand.intervalEnd = 2000;
+    stand.flags = mdx::Sequence::Flag::None;
+    model.modelExtent.minimum = Vector3f{-160, -40, 0};
+    model.modelExtent.maximum = Vector3f{160, 40, 160};
+    model.modelExtent.boundsRadius = 200.0f;
+    stand.extent = model.modelExtent;
+    model.sequences.push_back(stand);
+    for (Vector3f& v : model.geosets[0].vertexPositions)
+        v = Vector3f{v.x, -1000.0f, v.y};
+
+    mdx::Texture cells;
+    cells.fileName = kCellsTexture;
+    model.textures.push_back(cells);
+
+    mdx::Bone mover;
+    mover.node.name = "Mover";
+    mover.node.objectId = 1;
+    mover.node.parentId = 0;
+    mover.node.type = mdx::Node::NodeType::Bone;
+    mover.node.translationTracks =
+        FixtureTrack<Vector3f>(I::Linear, {0, 1000, 2000}, {{-60, 0, 0}, {60, 0, 0}, {-60, 0, 0}});
+    model.bones.push_back(mover);
+    model.pivotPoints.push_back(Vector3f{0, 0, 20});
+
+    static const char* const names[2] = {"Smoke", "Glow"};
+    for (u32 i = 0; i < 2; ++i) {
+        mdx::ParticleEmitter2 pe = FixturePe2(names[i], 2 + i, 1);
+        pe.node.flags = i == 0 ? mdx::Node::NodeFlag::ModelSpace : mdx::Node::NodeFlag::None;
+        pe.filterMode = i;
+        pe.headOrTail = i == 0 ? 0 : 2;
+        pe.textureId = 1;
+        pe.rows = 2;
+        pe.columns = 2;
+        pe.emissionRate = i == 0 ? 20.0f : 14.0f;
+        pe.speed = i == 0 ? 50.0f : 80.0f;
+        pe.variation = 0.2f;
+        pe.latitude = i == 0 ? 15.0f : 35.0f;
+        pe.gravity = i == 0 ? -10.0f : 30.0f;
+        pe.lifespan = i == 0 ? 1.4f : 1.0f;
+        pe.tailLength = 0.8f;
+        pe.time = 0.5f;
+        if (i == 0) {
+            pe.segmentColor = {Vector3f{0.9f, 0.9f, 0.9f}, Vector3f{0.6f, 0.7f, 0.8f}, Vector3f{0.3f, 0.3f, 0.4f}};
+            pe.segmentAlpha = {200, 160, 0};
+            pe.segmentScaling = {10.0f, 24.0f, 34.0f};
+        } else {
+            pe.segmentColor = {Vector3f{1.0f, 0.8f, 0.3f}, Vector3f{1.0f, 0.4f, 0.1f}, Vector3f{0.4f, 0.1f, 0.0f}};
+            pe.segmentAlpha = {255, 200, 0};
+            pe.segmentScaling = {8.0f, 12.0f, 4.0f};
+        }
+        pe.headInterval = {0, 3, 1};
+        pe.headDecayInterval = {3, 3, 1};
+        pe.tailInterval = {0, 3, 1};
+        pe.tailDecayInterval = {3, 3, 1};
+        model.particleEmitters2.push_back(pe);
+        model.pivotPoints.push_back(Vector3f{i == 0 ? -20.0f : 20.0f, 0, 20});
+    }
+
+    mdx::Camera camera;
+    camera.name = "Camera01";
+    camera.position = Vector3f{0, -400, 60};
+    camera.targetPosition = Vector3f{0, 0, 60};
+    camera.fieldOfView = 0.9f;
+    camera.nearClippingPlane = 16.0f;
+    camera.farClippingPlane = 2000.0f;
+    model.cameras.push_back(camera);
+    return model;
+}
+
 } // namespace unity_fixtures

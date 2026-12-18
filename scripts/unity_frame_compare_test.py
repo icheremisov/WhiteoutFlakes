@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Tests of unity_frame_compare.py on synthetic frames: the --stats metrics and gates, and that the
+stage 1 PSNR mode still runs. Run: python3 scripts/unity_frame_compare_test.py. Needs numpy and Pillow."""
+import contextlib
+import io
+import sys
+import tempfile
+import unittest
+import warnings
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import unity_frame_compare as ufc  # noqa: E402
+
+BG = 0x28
+SIZE = 64
+
+
+def blank():
+    return np.full((SIZE, SIZE, 3), BG, np.uint8)
+
+
+def square(img, x0, y0, x1, y1, rgb):
+    img[y0:y1, x0:x1] = rgb
+    return img
+
+
+def write(directory, frames):
+    directory.mkdir(parents=True, exist_ok=True)
+    for n, img in enumerate(frames):
+        Image.fromarray(img).save(directory / f"fx_stand_{n:04d}.png")
+
+
+class Metrics(unittest.TestCase):
+    def test_coverage_threshold_is_six_steps(self):
+        img = blank().astype(np.float64)
+        img[0, 0] = (BG + 6, BG, BG)
+        img[0, 1] = (BG, BG - 7, BG)
+        m = ufc.coverage(img)
+        self.assertFalse(m[0, 0])
+        self.assertTrue(m[0, 1])
+        self.assertEqual(int(m.sum()), 1)
+
+    def test_iou(self):
+        a = np.zeros((4, 4), bool)
+        b = np.zeros((4, 4), bool)
+        self.assertEqual(ufc.iou(a, b), 1.0)
+        a[:, :2] = True
+        b[:, 1:3] = True
+        self.assertAlmostEqual(ufc.iou(a, b), 1 / 3)
+
+    def test_grid_colour_skips_sparse_cells(self):
+        a = square(blank(), 0, 0, 16, 16, (200, 100, 50)).astype(np.float64)
+        b = square(blank(), 0, 0, 16, 16, (190, 100, 50)).astype(np.float64)
+        # A lone pixel in another cell, far off in colour, has no mean worth comparing.
+        a[40, 40] = (255, 255, 255)
+        mask = ufc.coverage(a) | ufc.coverage(b)
+        worst, cells = ufc.grid_color(a, b, mask)
+        self.assertEqual(cells, 1)
+        self.assertAlmostEqual(worst, 10.0)
+
+    def test_hist_distance(self):
+        a = square(blank(), 0, 0, 16, 16, (250, 250, 250)).astype(np.float64)
+        b = square(blank(), 0, 0, 16, 16, (100, 100, 100)).astype(np.float64)
+        mask = ufc.coverage(a) | ufc.coverage(b)
+        self.assertAlmostEqual(ufc.hist_distance(a, a, mask), 0.0)
+        self.assertAlmostEqual(ufc.hist_distance(a, b, mask), 2.0)
+        self.assertEqual(ufc.hist_distance(a, b, np.zeros(mask.shape, bool)), 0.0)
+
+
+class StatsMain(unittest.TestCase):
+    def run_stats(self, viewer, unity, *extra):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / "v", viewer)
+            write(root / "u", unity)
+            out = root / "report.html"
+            err = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                code = ufc.stats_main(["--stats", "--viewer", str(root / "v"), "--unity", str(root / "u"),
+                                       "--out", str(out), *extra])
+            report = out.read_text(encoding="utf-8") if out.exists() else ""
+            masks = sorted(p.name for p in (root / "report_masks").glob("*.png")) if out.exists() else []
+            return code, err.getvalue(), report, masks
+
+    def test_identical_frames_pass_and_report(self):
+        frames = [blank(), square(blank(), 10, 10, 30, 30, (220, 120, 40))]
+        code, err, report, masks = self.run_stats(frames, frames)
+        self.assertEqual(code, 0, err)
+        self.assertIn("IoU 1.000", report)
+        self.assertEqual(masks, ["mask_0000.png", "mask_0001.png"])
+
+    def test_particles_elsewhere_fail_iou(self):
+        code, err, _, _ = self.run_stats([square(blank(), 0, 0, 20, 20, (220, 220, 220))],
+                                         [square(blank(), 40, 40, 60, 60, (220, 220, 220))])
+        self.assertEqual(code, 1)
+        self.assertIn("below --min-iou", err)
+
+    def test_colour_and_histogram_gates(self):
+        v = [square(blank(), 0, 0, 32, 32, (240, 240, 240))]
+        u = [square(blank(), 0, 0, 32, 32, (120, 120, 120))]
+        code, err, _, _ = self.run_stats(v, u)
+        self.assertEqual(code, 1)
+        self.assertIn("above --max-color", err)
+        self.assertIn("above --max-hist", err)
+        code, err, _, _ = self.run_stats(v, u, "--max-color", "200", "--max-hist", "2")
+        self.assertEqual(code, 0, err)
+
+    def test_nothing_on_screen_is_an_error(self):
+        code, err, _, _ = self.run_stats([blank()], [blank()])
+        self.assertEqual(code, 1)
+        self.assertIn("no particles", err)
+
+    def test_frame_sets_must_match(self):
+        code, err, _, _ = self.run_stats([blank(), blank()], [blank()])
+        self.assertEqual(code, 1)
+        self.assertIn("frame sets differ", err)
+
+
+class Psnr(unittest.TestCase):
+    def test_stage1_mode_still_runs(self):
+        # Three separate quads, as CompareEffect shows; identical frames pass every gate.
+        img = blank()
+        for x0 in (4, 26, 48):
+            square(img, x0, 20, x0 + 12, 44, (180, 90, 60))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / "v", [img])
+            write(root / "u", [img])
+            argv = sys.argv
+            sys.argv = ["unity_frame_compare.py", "--viewer", str(root / "v"), "--unity", str(root / "u"),
+                        "--out", str(root / "r.html")]
+            try:
+                # Identical frames make every PSNR infinite: numpy warns on the means of no finite value.
+                with contextlib.redirect_stdout(io.StringIO()), warnings.catch_warnings():
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    self.assertEqual(ufc.main(), 0)
+            finally:
+                sys.argv = argv
+
+
+if __name__ == "__main__":
+    unittest.main()

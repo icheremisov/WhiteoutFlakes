@@ -1569,6 +1569,14 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME guide_check
              COMMAND "${Python3_EXECUTABLE}" "${WhiteoutFlakes_SOURCE_DIR}/scripts/guide.py" check
              WORKING_DIRECTORY "${WhiteoutFlakes_SOURCE_DIR}")
+    # The Unity frame comparison's gates on synthetic frames: --stats metrics and the stage 1
+    # PSNR mode. Only where numpy and Pillow import, as the script needs them.
+    execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import numpy, PIL"
+                    RESULT_VARIABLE _wdx_frame_compare_deps OUTPUT_QUIET ERROR_QUIET)
+    if(_wdx_frame_compare_deps EQUAL 0)
+        add_test(NAME unity_frame_compare_test
+                 COMMAND "${Python3_EXECUTABLE}" -I "${WhiteoutFlakes_SOURCE_DIR}/scripts/unity_frame_compare_test.py")
+    endif()
     # The viewer's shot table (harness/shots/shot_table.h): a name it does not
     # list is no shot, so every panel the guide's pictures name must be listed,
     # and no id twice. Prints the table; opens no window.

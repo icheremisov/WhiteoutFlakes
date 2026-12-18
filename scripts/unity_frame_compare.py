@@ -2,6 +2,11 @@
 """Frame-by-frame PSNR of viewer PNGs against Unity PNGs (no particles), plus an HTML report.
 
   unity_frame_compare.py --viewer <dir> --unity <dir> --out <report.html> [--min-psnr dB]
+  unity_frame_compare.py --stats --viewer <dir> --unity <dir> --out <report.html>
+                         [--min-iou X --max-color Y --max-hist Z]
+
+--stats compares particles, whose random numbers differ between the two (spec 7.4): no pixel
+match, only statistics per frame. See stats_main.
 
 A regression gate for the CompareEffect fixture, not a general comparison tool: its thresholds
 and the quad mask are calibrated on that one effect.
@@ -95,7 +100,180 @@ def dilate(m, r):
     return out
 
 
+# --stats: particles (spec 7.4). The viewer and Unity draw different random particles, so frames
+# compare by what they cover and by their colours in the large, not pixel by pixel.
+# UNCALIBRATED: these defaults are placeholders until Pe2CompareEffect's frames are captured on the
+# Mac (stage 2 Task 9; docs/superpowers/2026-12-18-unity-vfx-export-status.md). Calibrate as
+# stage 1 did: find the cause of each first failure, then set each gate to the worst frame x 1.25
+# (IoU: 1 - (1 - worst) x 1.25) and write here which frames it came from. The run prints those
+# suggestions.
+STATS_BACKGROUND = np.array([0x28, 0x28, 0x28], dtype=np.float64)  # the capture recipe's 0x282828
+STATS_MASK_STEP = 6.0  # a pixel is covered when a channel is more than 6/255 off the background
+STATS_GRID = 4
+STATS_MIN_CELL_PX = 16  # a grid cell with fewer covered pixels has no mean worth comparing
+STATS_HIST_BINS = 32
+DEFAULT_MIN_IOU = 0.6
+DEFAULT_MAX_COLOR = 32.0
+DEFAULT_MAX_HIST = 0.5
+
+
+def coverage(img, bg=STATS_BACKGROUND, step=STATS_MASK_STEP):
+    """Pixels that differ from the background by more than step in any channel."""
+    return (np.abs(img - bg) > step).any(2)
+
+
+def iou(a, b):
+    """Intersection over union of two masks; two empty masks agree (1.0)."""
+    union = np.count_nonzero(a | b)
+    return 1.0 if union == 0 else np.count_nonzero(a & b) / union
+
+
+def grid_color(a, b, mask, grid=STATS_GRID, min_px=STATS_MIN_CELL_PX):
+    """Largest channel difference of the mean colours of a and b over mask, per cell of a grid x grid split.
+    Cells with fewer than min_px masked pixels are skipped; (0.0, 0) when none is left."""
+    h, w = mask.shape
+    worst, cells = 0.0, 0
+    for gy in range(grid):
+        for gx in range(grid):
+            ys = slice(gy * h // grid, (gy + 1) * h // grid)
+            xs = slice(gx * w // grid, (gx + 1) * w // grid)
+            m = mask[ys, xs]
+            if np.count_nonzero(m) < min_px:
+                continue
+            cells += 1
+            d = np.abs(a[ys, xs][m].mean(0) - b[ys, xs][m].mean(0)).max()
+            worst = max(worst, float(d))
+    return worst, cells
+
+
+def luma(img):
+    return img @ np.array([0.2126, 0.7152, 0.0722])
+
+
+def hist_distance(a, b, mask, bins=STATS_HIST_BINS):
+    """L1 distance (0..2) of the normalised luma histograms of a and b over mask; 0.0 for an empty mask."""
+    if not mask.any():
+        return 0.0
+    ha, _ = np.histogram(luma(a[mask]), bins=bins, range=(0, 256))
+    hb, _ = np.histogram(luma(b[mask]), bins=bins, range=(0, 256))
+    return float(np.abs(ha / ha.sum() - hb / hb.sum()).sum())
+
+
+def frame_stats(a, b):
+    """The --stats metrics of one pair of frames, and their masks."""
+    ma, mb = coverage(a), coverage(b)
+    union = ma | mb
+    color, cells = grid_color(a, b, union)
+    return {"iou": iou(ma, mb), "color": color, "cells": cells, "hist": hist_distance(a, b, union),
+            "viewer_px": int(np.count_nonzero(ma)), "unity_px": int(np.count_nonzero(mb))}, ma, mb
+
+
+def mask_image(ma, mb):
+    """Covered by both white, by the viewer alone red, by Unity alone blue."""
+    out = np.zeros(ma.shape + (3,), np.uint8)
+    out[ma & mb] = (255, 255, 255)
+    out[ma & ~mb] = (230, 60, 60)
+    out[~ma & mb] = (60, 110, 240)
+    return out
+
+
+def failures(st, args):
+    bad = []
+    if st["iou"] < args.min_iou:
+        bad.append("iou")
+    if st["color"] > args.max_color:
+        bad.append("color")
+    if st["hist"] > args.max_hist:
+        bad.append("hist")
+    return bad
+
+
+def stats_main(argv):
+    ap = argparse.ArgumentParser(prog="unity_frame_compare.py",
+                                 description="Statistical comparison of particle frames (spec 7.4).")
+    ap.add_argument("--stats", action="store_true", required=True)
+    ap.add_argument("--viewer", required=True)
+    ap.add_argument("--unity", required=True)
+    ap.add_argument("--out", required=True, help="HTML report path")
+    ap.add_argument("--min-iou", type=float, default=DEFAULT_MIN_IOU,
+                    help="intersection over union of the covered pixels")
+    ap.add_argument("--max-color", type=float, default=DEFAULT_MAX_COLOR,
+                    help="largest channel difference (8-bit) of the mean colours of a 4x4 cell")
+    ap.add_argument("--max-hist", type=float, default=DEFAULT_MAX_HIST,
+                    help="L1 distance (0..2) of the 32-bin luma histograms of the covered pixels")
+    args = ap.parse_args(argv)
+
+    v, u = frames(args.viewer), frames(args.unity)
+    if v.keys() != u.keys() or not v:
+        print(f"frame sets differ: viewer {len(v)}, unity {len(u)}, "
+              f"only viewer {sorted(v.keys() - u.keys())[:5]}, only unity {sorted(u.keys() - v.keys())[:5]}",
+              file=sys.stderr)
+        return 1
+
+    report = Path(args.out).resolve()
+    report.parent.mkdir(parents=True, exist_ok=True)
+    mask_dir = report.with_name(report.stem + "_masks")
+    mask_dir.mkdir(exist_ok=True)
+
+    def rel(path):
+        return html.escape(os.path.relpath(Path(path).resolve(), report.parent))
+
+    rows = []
+    for n in sorted(v):
+        a, b = load(v[n]), load(u[n])
+        if a.shape != b.shape:
+            print(f"frame {n}: size {a.shape} vs {b.shape}", file=sys.stderr)
+            return 1
+        st, ma, mb = frame_stats(a, b)
+        mpath = mask_dir / f"mask_{n:04d}.png"
+        Image.fromarray(mask_image(ma, mb)).save(mpath)
+        rows.append((n, st, v[n], u[n], mpath))
+
+    # Frames with nothing on screen in either capture pass trivially; a run with none at all
+    # compared nothing (a capture without particles, or a wrong background).
+    if not any(st["viewer_px"] for _, st, *_ in rows):
+        print("the viewer frames show no particles: nothing was compared", file=sys.stderr)
+        return 1
+
+    bad = {n: failures(st, args) for n, st, *_ in rows}
+    worst_iou = min(rows, key=lambda r: r[1]["iou"])
+    worst_color = max(rows, key=lambda r: r[1]["color"])
+    worst_hist = max(rows, key=lambda r: r[1]["hist"])
+
+    out = ["<!doctype html><meta charset=utf-8><title>Wc3 particle frame statistics</title>",
+           "<style>body{background:#181818;color:#ddd;font:13px sans-serif;margin:16px}"
+           ".r{display:flex;gap:6px;align-items:center;margin:6px 0}.r img{width:256px;height:256px}"
+           ".bad{outline:2px solid #e44}.ok{color:#8c8}.f{color:#f66}</style>",
+           f"<h2>Viewer vs Unity, particles, {len(rows)} frames</h2>",
+           f"<p>IoU min {worst_iou[1]['iou']:.3f} (#{worst_iou[0]}, gate {args.min_iou:g}); "
+           f"4x4 mean colour max {worst_color[1]['color']:.1f} (#{worst_color[0]}, gate {args.max_color:g}); "
+           f"luma histogram L1 max {worst_hist[1]['hist']:.3f} (#{worst_hist[0]}, gate {args.max_hist:g}); "
+           f"failing frames: {sum(1 for x in bad.values() if x)}.<br>"
+           "Columns: viewer | Unity | coverage (white both, red viewer only, blue Unity only).</p>"]
+    for n, st, pa, pb, mpath in rows:
+        cls = "f" if bad[n] else "ok"
+        out.append(f"<div class='r{' bad' if bad[n] else ''}'><b>#{n:04d}</b> "
+                   f"<span class={cls}>IoU {st['iou']:.3f}<br>colour {st['color']:.1f} ({st['cells']} cells)<br>"
+                   f"hist {st['hist']:.3f}<br>px {st['viewer_px']} / {st['unity_px']}</span>"
+                   f"<img src='{rel(pa)}'><img src='{rel(pb)}'><img src='{rel(mpath)}'></div>")
+    report.write_text("\n".join(out), encoding="utf-8")
+
+    print(f"frames {len(rows)}  IoU min {worst_iou[1]['iou']:.3f} (#{worst_iou[0]})  "
+          f"colour max {worst_color[1]['color']:.2f} (#{worst_color[0]})  "
+          f"hist max {worst_hist[1]['hist']:.3f} (#{worst_hist[0]})")
+    print(f"worst x 1.25 (calibration): --min-iou {max(0.0, 1 - (1 - worst_iou[1]['iou']) * 1.25):.3f} "
+          f"--max-color {worst_color[1]['color'] * 1.25:.1f} --max-hist {worst_hist[1]['hist'] * 1.25:.3f}")
+    print(f"report: {args.out}")
+    for gate, label in (("iou", "below --min-iou"), ("color", "above --max-color"), ("hist", "above --max-hist")):
+        frames_bad = [n for n, x in bad.items() if gate in x]
+        if frames_bad:
+            print(f"FAIL: {len(frames_bad)} frame(s) {label}: {frames_bad[:20]}", file=sys.stderr)
+    return 1 if any(bad.values()) else 0
+
+
 def main():
+    if "--stats" in sys.argv[1:]:
+        return stats_main(sys.argv[1:])
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--viewer", required=True)
     ap.add_argument("--unity", required=True)

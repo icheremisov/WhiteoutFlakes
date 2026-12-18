@@ -11,7 +11,9 @@ using Wc3Effects;
 
 // Renders one sequence of a fixture to PNG frames for scripts/unity_frame_compare.py.
 // Run: Unity -batchmode -projectPath <testbed> -executeMethod Wc3CaptureRunner.Capture
-//      -fixture CompareEffect -seq Stand -fps 30 -out <dir> [-frames N]   (never -nographics)
+//      -fixture CompareEffect -seq Stand -fps 30 -out <dir> [-frames N]   (never -nographics or -quit)
+// A fixture with emitters (Pe2CompareEffect) is captured in Play Mode by Wc3CaptureDriver, which steps the
+// emitters through the player and its binders and quits the editor when done; the rest render here.
 public static class Wc3CaptureRunner
 {
     const int Size = 512;
@@ -23,7 +25,8 @@ public static class Wc3CaptureRunner
         var code = 0;
         try
         {
-            Run();
+            if (!Run())
+                return; // Play Mode takes over and exits
         }
         catch (Exception e)
         {
@@ -33,7 +36,8 @@ public static class Wc3CaptureRunner
         EditorApplication.Exit(code);
     }
 
-    static void Run()
+    /// <summary>Renders the frames, or hands them to Play Mode and returns false.</summary>
+    static bool Run()
     {
         var fixture = Arg("-fixture") ?? throw new ArgumentException("-fixture <name> is required");
         var seq = Arg("-seq") ?? "Stand";
@@ -53,22 +57,24 @@ public static class Wc3CaptureRunner
         if (data.cameras.Length == 0)
             throw new InvalidOperationException($"{fixture}: the model has no camera");
 
-        var camGo = new GameObject("CaptureCamera");
-        camGo.tag = "MainCamera";
-        var cam = camGo.AddComponent<Camera>();
-        var info = data.cameras[0];
-        cam.transform.position = info.position;
-        cam.transform.rotation = Quaternion.LookRotation(info.target - info.position, Vector3.up);
-        cam.fieldOfView = info.VerticalFov(1f) * Mathf.Rad2Deg; // square frame
-        cam.nearClipPlane = info.near;
-        cam.farClipPlane = info.far;
-        cam.clearFlags = CameraClearFlags.SolidColor;
-        cam.backgroundColor = Background;
-        cam.allowMSAA = false;
-        cam.allowHDR = true;
-        var extra = camGo.AddComponent<UniversalAdditionalCameraData>();
-        extra.renderPostProcessing = false;
-        extra.antialiasing = AntialiasingMode.None;
+        var frameCount = Arg("-frames") != null
+            ? int.Parse(Arg("-frames"))
+            : Mathf.RoundToInt(data.sequences.First(s => string.Equals(s.name, seq, StringComparison.OrdinalIgnoreCase)).length * fps);
+        var cam = MakeCamera(data.cameras[0]);
+
+        if (go.GetComponentsInChildren<Wc3EmitterBinder>(true).Length > 0)
+        {
+            var driver = new GameObject("CaptureDriver").AddComponent<Wc3CaptureDriver>();
+            driver.player = player;
+            driver.cam = cam;
+            driver.fixture = fixture;
+            driver.seq = seq;
+            driver.outDir = Path.GetFullPath(outDir);
+            driver.fps = fps;
+            driver.frameCount = frameCount;
+            EditorApplication.EnterPlaymode();
+            return false;
+        }
 
         // sRGB target: the PNG holds the gamma bytes the screen would show.
         var desc = new RenderTextureDescriptor(Size, Size, RenderTextureFormat.ARGB32, 24)
@@ -79,10 +85,6 @@ public static class Wc3CaptureRunner
         var rt = new RenderTexture(desc);
         cam.targetTexture = rt;
         var tex = new Texture2D(Size, Size, TextureFormat.RGBA32, false, false);
-
-        var frameCount = Arg("-frames") != null
-            ? int.Parse(Arg("-frames"))
-            : Mathf.RoundToInt(data.sequences.First(s => string.Equals(s.name, seq, StringComparison.OrdinalIgnoreCase)).length * fps);
 
         var billboards = go.GetComponentsInChildren<Wc3Billboard>(true);
         foreach (var b in billboards)
@@ -110,6 +112,27 @@ public static class Wc3CaptureRunner
         }
         UnityEngine.Object.DestroyImmediate(go); // frees the PlayableGraph
         Debug.Log($"Wc3CaptureRunner: {frameCount} frame(s) of {fixture}/{seq} at {fps} fps to {outDir}");
+        return true;
+    }
+
+    static Camera MakeCamera(Wc3EffectData.CameraInfo info)
+    {
+        var camGo = new GameObject("CaptureCamera");
+        camGo.tag = "MainCamera";
+        var cam = camGo.AddComponent<Camera>();
+        cam.transform.position = info.position;
+        cam.transform.rotation = Quaternion.LookRotation(info.target - info.position, Vector3.up);
+        cam.fieldOfView = info.VerticalFov(1f) * Mathf.Rad2Deg; // square frame
+        cam.nearClipPlane = info.near;
+        cam.farClipPlane = info.far;
+        cam.clearFlags = CameraClearFlags.SolidColor;
+        cam.backgroundColor = Background;
+        cam.allowMSAA = false;
+        cam.allowHDR = true;
+        var extra = camGo.AddComponent<UniversalAdditionalCameraData>();
+        extra.renderPostProcessing = false;
+        extra.antialiasing = AntialiasingMode.None;
+        return cam;
     }
 
     static string Arg(string name)
