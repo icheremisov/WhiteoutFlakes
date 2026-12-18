@@ -13,7 +13,7 @@
 | Этап | Содержание | Статус |
 |---|---|---|
 | **Этап 1** | Каркас и детерминированная часть: пакет `.wc3fx`, FBX, кости, клипы, слои материалов с гамма-эмуляцией, `Wc3EffectPlayer` и `Release()`, `ScriptedImporter`, тестбед с настройками allstars, C++/Unity тесты и покадровое сравнение (PSNR) | **Завершён** (до коммита `8786a42`) |
-| **Этап 2** | Частицы **PE2** на VFX Graph: все режимы смешивания, head/tail/XYQuad, flipbook, squirt, ярусы ёмкости, эталонная симуляция и бюджет, `Wc3EmitterBinder`, пиксельные/траекторные тесты, статистическое сравнение кадров | **В работе: 8 из 9 задач выполнены** (`fc72324..c3e16e2`). Остались: Task 9, финальное ревью ветки и финализация этапа |
+| **Этап 2** | Частицы **PE2** на VFX Graph: все режимы смешивания, head/tail/XYQuad, flipbook, squirt, ярусы ёмкости, эталонная симуляция и бюджет, `Wc3EmitterBinder`, пиксельные/траекторные тесты, статистическое сравнение кадров | **Код готов** (`fc72324..` текущий HEAD). Осталось только то, что требует Unity и GPU на Mac: прогон EditMode/PlayMode, съёмка кадров, калибровка порогов `--stats` (раздел 2.1) |
 | **Этап 3** | Ленты (Ribbon emitters) | **Не начат** |
 | **Этап 4** | PE1, события (SPN/SPL/UBR/SND как сигналы), пакетный экспорт CLI, прогон реальных эффектов WC3 в тестбеде, калибровка порогов сравнения и бюджета | **Не начат** |
 | **Вне v1 (в репо `allstars`)** | ADR на пакет, подключение, встраивание в `EffectInstance`, LOD, лимиты, якоря, фолбэк без VFX Graph, тюнинг | **Отдельный шаг после v1** |
@@ -38,6 +38,48 @@
 
 ---
 
+### 2.1. Облачная сессия 2026-12-18 (без Unity)
+
+Сделано в облачном контейнере Linux: Unity, GPU и данных WC3 там нет, поэтому C# и шаблоны там не запускались.
+
+| Коммит | Что |
+|---|---|
+| `c72ac86` | Ярусы ёмкости в одном месте (`kCapacityTiers`); бюджет пишет `textures N B (RGBA8, no mips or compression)`; **баг**: при `midTime` вне `[0, 1]` (MDX это допускает) экспорт брал средний ключ цвета/альфы/размера в обрезанной точке, расхождение с рендерером на 959–1000 из 1000 возрастов. Исправлено в `Keys()`, тесты на `midTime = -0.25` и `1.5` |
+| `392c4d1` | Тест точной границы фронта squirt `0.02` (минор Task 1) |
+| `c4d1f08` | **Task 9**: фикстура `Pe2CompareEffect` (+ C++ тест), `unity_frame_compare.py --stats` (IoU маски покрытия, сетка 4×4, гистограмма яркости 32 корзины, HTML с масками, exit 1), 10 Python-тестов (`ctest -R unity_frame_compare_test`), захват частиц в Play Mode через `Wc3CaptureDriver` (VFX Graph симулирует только в player loop) |
+| `7b169c8` | Импортёр: эмиттер с именем, совпадающим с любым дочерним объектом узла (включая узел FBX), получает суффикс `_1` (раньше учитывались только другие эмиттеры). Тесты: цвета всех эмиттеров, ассерт предупреждения о переименовании, коллизия с узлом FBX, `TemplateSpawnTests` чистит эффекты в `UnityTearDown` (миноры Task 5, 6) |
+| `8501727` | README пакета: раздел «PE2 particles (Частицы PE2)» |
+
+Проверено в контейнере: C++ `unity_export_test` всё (включая `[unity]`) **71/71**, `particle_sim_test` **30/30**, `particle_trace_test` **10/10**, Python **10/10**, запись фикстур `[.fixtures]` проходит (`Pe2CompareEffect`: пик 42 частицы, ярусы 128 ×2). Синтаксис изменённых `.cs` проверен парсером Roslyn (0 ошибок). **Не проверено**: компиляция C# в Unity, EditMode/PlayMode, `Wc3CaptureDriver`/`Wc3CaptureRunner` в Play Mode, съёмка кадров, калибровка.
+
+Разбор остальных отложенных миноров:
+- Task 2, `VisibleCurves` на каждую мс: уже вызывается только если у какого-то эмиттера видимость на часах клипа (`anyOnClip`); поэлементная оценка позы оставлена, она нужна для гейта по костям-предкам. Ветка `Mixed` GS-видимости покрыта тестом `visibility on a global sequence runs on its clock`.
+- Task 3: разница `peak` (seed 0 на верхнем уровне, максимум по 8 сидам в последовательностях/эмиттерах) описана в README.
+- Task 7: ложноотрицательные случаи `SquirtPeak` и порядок отрисовки частиц (очередь `3000`, AlphaKey `2000`) против прозрачных слоёв FBX (`3000 + rank`) описаны в README в «Known limits».
+
+### 2.2. Что прогнать на Mac (нужны Unity и GPU)
+
+```bash
+WF=/Volumes/Storage/Projects/WhiteoutFlakes
+TB=$WF/unity/Wc3EffectsTestbed
+cmake --build $WF/build-tests --target unity_export_test particle_sim_test particle_trace_test
+$WF/build-tests/tests/unity_export_test "[unity]"          # ожидается 71/71
+WC3FX_FIXTURE_DIR=$TB/Assets/Wc3Fixtures $WF/build-tests/tests/unity_export_test "[.fixtures]"
+/Users/cheremisov/.unity/bin/unity test $TB --mode EditMode -o /tmp/editmode.xml   # было 35, станет 36
+/Users/cheremisov/.unity/bin/unity test $TB --mode PlayMode -o /tmp/playmode.xml   # было 54
+
+# Кадры вьюера (флаги сверить с --help: --export-anim берёт индекс последовательности)
+<WhiteoutFlakes exe> $TB/Assets/Wc3Fixtures/Pe2CompareEffect/Pe2CompareEffect.mdx \
+  --export-recipe $WF/scripts/unity_frame_compare.ini --export-anim 0 30 /tmp/wc3fx-pe2/viewer
+# Кадры Unity: batchmode, но без -nographics и без -quit (раннер сам войдёт в Play Mode и выйдет)
+/Applications/Unity/Hub/Editor/<версия>/Unity.app/Contents/MacOS/Unity -batchmode -projectPath $TB \
+  -executeMethod Wc3CaptureRunner.Capture -fixture Pe2CompareEffect -seq Stand -fps 30 -out /tmp/wc3fx-pe2/unity
+python3 $WF/scripts/unity_frame_compare.py --stats --viewer /tmp/wc3fx-pe2/viewer --unity /tmp/wc3fx-pe2/unity \
+  --out /tmp/wc3fx-pe2/report.html
+```
+
+Калибровка: скрипт печатает худшие IoU / цвет / гистограмму и подсказку «худшее × 1.25». Сначала разобрать расхождения по отчёту (маски: белое общее, красное только вьюер, синее только Unity), потом записать пороги в `DEFAULT_MIN_IOU`, `DEFAULT_MAX_COLOR`, `DEFAULT_MAX_HIST` в `scripts/unity_frame_compare.py` с комментарием, на каких данных получены (сейчас там пометка `UNCALIBRATED`). Если есть CASC/MPQ, прогнать 3 реальных эффекта (снаряд, аура, взрыв) тем же путём, ассеты Blizzard не коммитить.
+
 ## 3. Принятые проектные решения этапа 2 (Rulings R1–R14)
 
 Зафиксированы в ходе реализации, чтобы при продолжении работы не пересматривать принятые контракты:
@@ -61,6 +103,8 @@
 
 ### 4.1. Завершение этапа 2 (PE2)
 
+> **Обновление 2026-12-18 (облако):** пункты 1–3 и README из пункта 4 закрыты кодом (раздел 2.1). Открыто только то, что требует Unity: гейты EditMode/PlayMode, съёмка кадров, калибровка `--stats`, реальные эффекты (раздел 2.2). Список ниже оставлен как история.
+
 1. **Закрыть Task 8**: быстро проверить коммит `c3e16e2` (очистка player в `try/finally` в `ParticleMotionTests.cs` и `ParticlePixelTests.cs`).
 2. **Task 9 — Статистическое сравнение кадров (`--stats`)**:
    - Добавить фикстуру `Pe2CompareEffect` в `tests/unity_export_fixtures.h` (камера, эмиттеры Blend + Additive + head/tail с flipbook, движущийся узел).
@@ -80,7 +124,7 @@
 4. **Финализация этапа 2**:
    - Прогнать все гейты: `unity_export_test "[unity]"`, `particle_sim_test`, `particle_trace_test`, Unity `EditMode` + `PlayMode`, PSNR этапа 1 на `CompareEffect`, `--stats` на `Pe2CompareEffect`.
    - Обновить `unity/com.icheremisov.wc3-effects/README.md`: раздел **«Частицы PE2»** (что поддержано, ярусы, бюджет, известные ограничения: ГСЧ не побитовый, Mod2X требует HDR-камеру; заметки про регенерацию шаблонов с переписыванием `fileID` и регенерацию фикстур через `unity_export_test "[.fixtures]"` с `WC3FX_FIXTURE_DIR`).
-   - Запушить в `fork` (`git push fork feature/unity-vfx-export`).
+   - Запушить в `fork` (`git push fork feature/unity-vfx-export`). В облачной копии remote форка называется `origin`; перед push проверять `git remote -v`.
 
 ### 4.2. Следующие этапы (по спецификации)
 
