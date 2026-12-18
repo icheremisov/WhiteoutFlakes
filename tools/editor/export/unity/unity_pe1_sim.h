@@ -41,12 +41,17 @@ struct Pe1Sample {
     f32 time = 0; ///< Seconds from the clip's start: the state after the step that evaluated it.
     u32 count = 0;
     Vector3f centroid{0, 0, 0}, p5{0, 0, 0}, p95{0, 0, 0}; ///< Per axis.
+    /// Seed 0 alone, the one a Unity player with seed 0 runs: its children and their mean position.
+    u32 countSeed0 = 0;
+    Vector3f centroidSeed0{0, 0, 0};
 };
 
 /// One PE1 emitter over one clip, pooled over the seeds.
 struct Pe1EmitterReference {
     /// Children alive after each step (step k at time (k+1)·dt), over the seeds.
     std::vector<f32> aliveMean, aliveMin, aliveMax;
+    /// Children alive after each step with seed 0 alone, which `Wc3ModelSpawner` repeats exactly.
+    std::vector<u32> aliveSeed0;
     /// Every `kReferenceSampleEvery` steps, from the first.
     std::vector<Pe1Sample> samples;
     u32 peak = 0;

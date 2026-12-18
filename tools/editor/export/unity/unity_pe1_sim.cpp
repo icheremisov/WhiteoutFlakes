@@ -43,8 +43,8 @@ Pe1Sample Sample(const std::vector<std::unique_ptr<Pe1Run>>& runs, usize i, f32 
     s.time = time;
     std::array<std::vector<f32>, 3> axes;
     Vector3f sum{0, 0, 0};
-    for (const std::unique_ptr<Pe1Run>& run : runs) {
-        const particle::ParticlePool& pool = run->emitters[i]->Pool();
+    for (usize k = 0; k < runs.size(); ++k) {
+        const particle::ParticlePool& pool = runs[k]->emitters[i]->Pool();
         for (usize n = 0; n < pool.AliveCount(); ++n) {
             // A PE1 is never in model space: the position is the world one.
             const Vector3f u = ToUnityPosition(space, pool[pool.AliveAt(n)].position);
@@ -52,6 +52,13 @@ Pe1Sample Sample(const std::vector<std::unique_ptr<Pe1Run>>& runs, usize i, f32 
             axes[0].push_back(u.x);
             axes[1].push_back(u.y);
             axes[2].push_back(u.z);
+        }
+        if (k == 0) {
+            s.countSeed0 = static_cast<u32>(axes[0].size());
+            if (s.countSeed0 > 0) {
+                const f32 n0 = static_cast<f32>(s.countSeed0);
+                s.centroidSeed0 = {sum.x / n0, sum.y / n0, sum.z / n0};
+            }
         }
     }
     s.count = static_cast<u32>(axes[0].size());
@@ -173,6 +180,7 @@ Pe1ReferenceSet SimulatePe1Reference(const io::MdxModelAdapter& adapter, const s
                 e.aliveMax.push_back(hi);
                 e.peak = std::max(e.peak, static_cast<u32>(hi));
                 const u32 zero = static_cast<u32>(runs[0]->emitters[i]->TotalAlive());
+                e.aliveSeed0.push_back(zero);
                 ref.peak[i] = std::max(ref.peak[i], zero);
                 sumZero += zero;
                 if (step % kReferenceSampleEvery == 0)
@@ -258,6 +266,7 @@ json::Value Pe1ReferenceJson(const Pe1ReferenceSet& reference, const std::vector
             e.set("aliveMean", Numbers(r.aliveMean));
             e.set("aliveMin", Numbers(r.aliveMin));
             e.set("aliveMax", Numbers(r.aliveMax));
+            e.set("aliveSeed0", Numbers(r.aliveSeed0));
             json::Value samples = json::Value::array();
             for (const Pe1Sample& sample : r.samples) {
                 json::Value v = json::Value::object();
@@ -266,6 +275,8 @@ json::Value Pe1ReferenceJson(const Pe1ReferenceSet& reference, const std::vector
                 v.set("centroid", Vec(sample.centroid));
                 v.set("p5", Vec(sample.p5));
                 v.set("p95", Vec(sample.p95));
+                v.set("countSeed0", json::Value::number(sample.countSeed0));
+                v.set("centroidSeed0", Vec(sample.centroidSeed0));
                 samples.push(std::move(v));
             }
             e.set("samples", std::move(samples));

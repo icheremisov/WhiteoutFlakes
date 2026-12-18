@@ -2220,7 +2220,59 @@ json::Value ExpectedJson(const mdx::Model& model, const json::Value& wc3fx, f32 
                     gamma.push(std::move(entry));
                 }
 
+    // Stage 4 (R27): what the viewer's event pool fires at 60 Hz, step by step, on every clip: a fresh actor
+    // playing the clip (a loop twice, else once and held), its global clock starting with it. An SND fires once
+    // a tick, the rest as many times as they cross keys; an unknown kind never.
+    json::Value events = json::Value::array();
+    if (!model.eventObjects.empty()) {
+        io::MdxModelAdapter adapter{mdx::Model(model)};
+        const auto configs = adapter.GetEventObjects();
+        using Kind = renderer::model::EventObjectConfig::Kind;
+        for (usize q = 0; q < model.sequences.size(); ++q) {
+            const mdx::Sequence& seq = model.sequences[q];
+            const i32 start = static_cast<i32>(seq.intervalStart);
+            const i32 len = std::max(0, static_cast<i32>(seq.intervalEnd) - start);
+            const bool loop = !mdx::hasFlag(seq.flags, mdx::Sequence::Flag::NonLooping) && len > 0;
+            const i32 runMs = loop ? 2 * len : len + 500;
+            const u32 steps = static_cast<u32>((static_cast<i64>(runMs) * 60 + 999) / 1000);
+            std::vector<i32> last(configs.size(), -1);
+            for (u32 step = 0; step < steps; ++step) {
+                const i32 elapsed = static_cast<i32>(std::lround((step + 1) * 1000.0 / 60.0));
+                const i32 local = loop ? start + elapsed % len : start + std::min(elapsed, len);
+                for (usize i = 0; i < configs.size(); ++i) {
+                    const auto& cfg = configs[i];
+                    if (cfg.kind == Kind::Unknown || cfg.eventTrackTimes.empty())
+                        continue;
+                    i32 frame = local, lo = start, hi = start + len;
+                    if (cfg.globalSequenceId != 0xFFFFFFFFu && cfg.globalSequenceId < model.globalSequences.size()) {
+                        const i32 dur = static_cast<i32>(model.globalSequences[cfg.globalSequenceId]);
+                        if (dur == 0)
+                            continue;
+                        frame = elapsed % dur;
+                        lo = 0;
+                        hi = dur - 1;
+                    }
+                    if (last[i] < 0)
+                        last[i] = lo - 1;
+                    i32 n = renderer::effects::CrossedKeyCount(cfg.eventTrackTimes, last[i], frame, lo, hi);
+                    last[i] = frame;
+                    if (n > 0 && cfg.kind == Kind::SND)
+                        n = 1;
+                    if (n <= 0)
+                        continue;
+                    json::Value v = json::Value::object();
+                    v.set("seq", json::Value::number(static_cast<f64>(q)));
+                    v.set("step", json::Value::number(step));
+                    v.set("name", json::Value::string(cfg.name));
+                    v.set("count", json::Value::number(n));
+                    events.push(std::move(v));
+                }
+            }
+        }
+    }
+
     json::Value out = json::Value::object();
+    out.set("events", std::move(events));
     out.set("nodeWorld", std::move(nodeWorld));
     out.set("billboard", std::move(billboard));
     out.set("fovVertical", std::move(fov));
@@ -2238,6 +2290,8 @@ TEST_CASE("unity fixtures are written", "[.fixtures]") {
     struct Fixture {
         const char* name;
         mdx::Model model;
+        /// More files the provider serves (child models, SpawnData.slk), written beside the MDX for the viewer too.
+        std::map<std::string, std::vector<u8>> files;
     };
     std::vector<Fixture> fixtures;
     fixtures.push_back({"QuadEffect", uf::QuadEffect()});
@@ -2256,6 +2310,41 @@ TEST_CASE("unity fixtures are written", "[.fixtures]") {
     fixtures.push_back({"Pe2CompareEffect", uf::Pe2CompareEffect()});
     fixtures.push_back({"RibbonEffect", uf::RibbonEffect()});
 
+    // Stage 4: PE1 children, events with an SPN model, a tree past the depth cap, a tree past the instance cap.
+    mdx::Writer childWriter;
+    {
+        Fixture f{"Pe1Effect", uf::Pe1Effect(), {}};
+        f.files["Effects\\Child.mdx"] = childWriter.write(uf::QuadEffect());
+        f.files["Effects\\Drop.mdl"] = childWriter.write(uf::QuadEffect(), mdx::MDLXFormat::MDL);
+        fixtures.push_back(std::move(f));
+    }
+    {
+        // The MDX writer drops an event with no keys, so on disk FPTxStep keeps one past every clip: still never fires.
+        Fixture f{"EventEffect", uf::EventEffect(), {}};
+        for (mdx::EventObject& ev : f.model.eventObjects)
+            if (ev.eventTrackTimes.empty())
+                ev.eventTrackTimes = {3000};
+        f.files["Splats\\SpawnData.slk"] = uf::SpawnDataSlk();
+        f.files["Objects\\Spawnmodels\\Blood\\Blood.mdl"] = childWriter.write(uf::QuadEffect(), mdx::MDLXFormat::MDL);
+        fixtures.push_back(std::move(f));
+    }
+    {
+        // Root -> L1 -> L2 -> L3 -> L4: the L3 instances sit at depth 3 and spawn no L4.
+        Fixture f{"Pe1DeepEffect", uf::SpawnerEffect({"Deep\\L1.mdx"}), {}};
+        f.files["Deep\\L1.mdx"] = childWriter.write(uf::SpawnerEffect({"Deep\\L2.mdx"}));
+        f.files["Deep\\L2.mdx"] = childWriter.write(uf::SpawnerEffect({"Deep\\L3.mdx"}));
+        f.files["Deep\\L3.mdx"] = childWriter.write(uf::SpawnerEffect({"Deep\\L4.mdx"}));
+        f.files["Deep\\L4.mdx"] = childWriter.write(uf::QuadEffect());
+        fixtures.push_back(std::move(f));
+    }
+    {
+        // 400 a second for 0.9 s: about 360 alive, past the cap of 256 instances.
+        Fixture f{"Pe1CapEffect", uf::SpawnerEffect({"Cap\\Leaf.mdx"}), {}};
+        f.model.particleEmitters[0].emissionRate = 400.0f;
+        f.files["Cap\\Leaf.mdx"] = childWriter.write(uf::QuadEffect());
+        fixtures.push_back(std::move(f));
+    }
+
     const textures::Texture gradient = uf::GradientTexture();
     const textures::Texture cells = uf::CellsTexture();
     for (Fixture& fixture : fixtures) {
@@ -2265,6 +2354,15 @@ TEST_CASE("unity fixtures are written", "[.fixtures]") {
 
         // The model and its BLPs, where the MDX names them, for the viewer.
         Exported e(fixture.model);
+        for (const auto& [path, bytes] : fixture.files) {
+            e.provider.files[path] = bytes;
+            std::string relative = path;
+            std::replace(relative.begin(), relative.end(), '\\', '/');
+            const fs::path file = folder / io::FsPathFromUtf8(relative);
+            fs::create_directories(file.parent_path());
+            std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()),
+                                                        static_cast<std::streamsize>(bytes.size()));
+        }
         for (const mdx::Texture& texture : fixture.model.textures) {
             if (texture.replaceableId != 0 || texture.fileName.empty())
                 continue;
@@ -3903,6 +4001,24 @@ TEST_CASE("pe1 reference alive count equals a hand-driven ChildModelEmitter", "[
         const f32 alive = static_cast<f32>(em.TotalAlive());
         CHECK(stand.emitters[0].aliveMin[step] <= alive);
         CHECK(stand.emitters[0].aliveMax[step] >= alive);
+        // Seed 0 is kept on its own, for Unity's exact comparison.
+        CHECK(stand.emitters[0].aliveSeed0[step] == static_cast<u32>(alive));
+        if (step % kReferenceSampleEvery == 0) {
+            const Pe1Sample& sample = stand.emitters[0].samples[step / kReferenceSampleEvery];
+            CHECK(sample.countSeed0 == static_cast<u32>(alive));
+            const particle::ParticlePool& pool = em.Pool();
+            Vector3f sum{0, 0, 0};
+            for (usize n = 0; n < pool.AliveCount(); ++n) {
+                const Vector3f u = ToUnityPosition(space, pool[pool.AliveAt(n)].position);
+                sum = {sum.x + u.x, sum.y + u.y, sum.z + u.z};
+            }
+            if (pool.AliveCount() > 0) {
+                const f32 n = static_cast<f32>(pool.AliveCount());
+                CHECK(sample.centroidSeed0.x == Catch::Approx(sum.x / n).margin(1e-6));
+                CHECK(sample.centroidSeed0.y == Catch::Approx(sum.y / n).margin(1e-6));
+                CHECK(sample.centroidSeed0.z == Catch::Approx(sum.z / n).margin(1e-6));
+            }
+        }
         hi = std::max(hi, static_cast<u32>(alive));
     }
     CHECK(hi > 0);
@@ -3928,6 +4044,9 @@ TEST_CASE("pe1 budget, reference file and tree caps", "[unity][pe1]") {
     const json::Value& pe1 = *ref.find("pe1");
     REQUIRE(pe1.arrayOf("sequences").size() == 3);
     CHECK(pe1.arrayOf("sequences").at(1).arrayOf("emitters").size() == 3);
+    const json::Value& spit = pe1.arrayOf("sequences").at(1).arrayOf("emitters").at(0);
+    CHECK(spit.arrayOf("aliveSeed0").size() == spit.arrayOf("aliveMean").size());
+    CHECK(spit.arrayOf("samples").at(0).find("centroidSeed0") != nullptr);
     const auto has = [&](const std::string& prefix) {
         return std::any_of(x.report.begin(), x.report.end(),
                            [&](const std::string& line) { return line.rfind(prefix, 0) == 0; });
