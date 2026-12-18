@@ -17,6 +17,8 @@
 #include "export/unity/unity_nodes.h"
 #include "export/unity/unity_particle_sim.h"
 #include "export/unity/unity_report.h"
+#include "export/unity/unity_ribbon_sim.h"
+#include "export/unity/unity_ribbons.h"
 #include "export/unity/unity_space.h"
 #include "io/mdx_animation.h"
 #include "io/mdx_eval_math.h"
@@ -33,6 +35,9 @@
 #include "renderer/particle/output/particle_material.h"
 #include "renderer/particle/particle_adapters.h"
 #include "renderer/particle/particle_service.h"
+#include "renderer/ribbon/ribbon_desc.h"
+#include "renderer/ribbon/ribbon_emitter.h"
+#include "renderer/ribbon/ribbon_frame_state.h"
 #include "unity_curve_eval.h"
 #include "unity_export_fixtures.h"
 #include "unity_pe2_eval.h"
@@ -212,7 +217,7 @@ TEST_CASE("package has fbx, wc3fx, png and report", "[unity]") {
     CHECK(PngsIn(temp.path / "textures") == std::vector<std::string>{"Quad.png"});
 
     const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
-    CHECK(doc.u32Of("schemaVersion") == 2);
+    CHECK(doc.u32Of("schemaVersion") == 3);
     CHECK(doc.stringOf("generator") == "WhiteoutFlakes");
     CHECK(doc.f32Of("unitScale") == Approx(1.0 / 128.0));
     for (const char* key :
@@ -331,12 +336,14 @@ TEST_CASE("report no longer lists PE2 as unexported", "[unity]") {
         return std::find(result.report.begin(), result.report.end(), line) != result.report.end();
     };
     CHECK_FALSE(has("node PE2 Sparks: not exported in stage 1"));
-    CHECK(has("node ribbon Trail: not exported in stage 1"));
+    CHECK_FALSE(has("node ribbon Trail: not exported in stage 1"));
     CHECK(has("node PE1 Spit: not exported in stage 1"));
-    CHECK(ReadText(temp.path / "report.txt").find("ribbon Trail: not exported in stage 1") != std::string::npos);
+    CHECK(ReadText(temp.path / "report.txt").find("PE1 Spit: not exported in stage 1") != std::string::npos);
     const json::Value doc = ReadJson(temp.path / "quad.wc3fx");
     REQUIRE(doc.arrayOf("emitters").size() == 1);
     CHECK(doc.arrayOf("emitters").at(0).stringOf("name") == "Sparks");
+    REQUIRE(doc.arrayOf("ribbons").size() == 1);
+    CHECK(doc.arrayOf("ribbons").at(0).stringOf("name") == "Trail");
 }
 
 namespace {
@@ -2478,7 +2485,7 @@ TEST_CASE("pe2 blend maps through DescFromWc3Config", "[unity]") {
     TempDir temp;
     const mdx::Model model = uf::Pe2BlendEffect();
     const Pe2Export x = ExportPe2(model, temp.path);
-    CHECK(x.doc.u32Of("schemaVersion") == 2);
+    CHECK(x.doc.u32Of("schemaVersion") == 3);
     const json::Value& emitters = x.doc.arrayOf("emitters");
     REQUIRE(emitters.size() == 5);
     const char* const names[5] = {"Blend", "Additive", "Modulate", "Mod2X", "AlphaKey"};
@@ -3274,4 +3281,251 @@ TEST_CASE("emitters report their gamma error as layers do, mod2x asks for hdr", 
             CHECK(line.find("gamma") == std::string::npos);
         CHECK(line.rfind("emitter AlphaKey: gamma", 0) != 0);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Stage 3: ribbons
+// ---------------------------------------------------------------------------
+
+namespace {
+
+struct RibbonExport {
+    json::Value doc;
+    std::vector<std::string> report;
+};
+
+RibbonExport ExportRibbons(const mdx::Model& model, const fs::path& folder, const UnityExportOptions& options = {}) {
+    Exported e(model);
+    e.provider.files["Textures\\Quad.blp"] = uf::SolidPng();
+    const UnityExportResult result = Export(e, folder, options);
+    INFO(result.error);
+    REQUIRE(result.ok);
+    return {ReadJson(folder / "quad.wc3fx"), result.report};
+}
+
+bool HasLine(const std::vector<std::string>& report, const std::string& line) {
+    return std::find(report.begin(), report.end(), line) != report.end();
+}
+
+} // namespace
+
+TEST_CASE("ribbon state curves match Evaluate", "[unity][ribbon]") {
+    TempDir temp;
+    const mdx::Model model = uf::RibbonEffect();
+    const RibbonExport x = ExportRibbons(model, temp.path);
+    const f32 unitScale = UnityExportOptions{}.unitScale;
+    const json::Value& ribbons = x.doc.arrayOf("ribbons");
+    REQUIRE(ribbons.size() == 2);
+    io::MdxModelAdapter adapter{uf::RibbonEffect()};
+    using State = renderer::model::FrameState::RibbonFrameState;
+    struct Param {
+        const char* prop;
+        f32 (*read)(const State&, f32 unitScale);
+    };
+    const Param params[] = {
+        {"above", [](const State& s, f32 k) { return s.above * s.unitScale * k; }},
+        {"below", [](const State& s, f32 k) { return s.below * s.unitScale * k; }},
+        {"alpha", [](const State& s, f32) { return s.alpha; }},
+        {"colorR", [](const State& s, f32) { return s.color.x; }},
+        {"colorG", [](const State& s, f32) { return s.color.y; }},
+        {"colorB", [](const State& s, f32) { return s.color.z; }},
+        {"slot", [](const State& s, f32) { return static_cast<f32>(s.slot); }},
+        {"visible", [](const State& s, f32) { return s.visibility > 0.0f ? 1.0f : 0.0f; }},
+    };
+    for (usize q = 0; q < model.sequences.size(); ++q) {
+        const SeqWindow w{static_cast<i32>(model.sequences[q].intervalStart),
+                          static_cast<i32>(model.sequences[q].intervalEnd)};
+        std::vector<i32> times;
+        std::vector<std::vector<State>> states;
+        for (i32 ms = w.startMs; ms <= w.endMs; ++ms) {
+            times.push_back(ms);
+            const ClipRef ref{static_cast<i32>(q), ms};
+            states.push_back(adapter.Evaluate(PoseRequest::OneClip(ref)).ribbonStates);
+        }
+        for (usize i = 0; i < ribbons.size(); ++i) {
+            const json::Value& clip = ribbons.at(i).arrayOf("sequences").at(q);
+            for (const Param& p : params) {
+                INFO(model.sequences[q].name << " " << ribbons.at(i).stringOf("name") << " " << p.prop);
+                const std::optional<UnityCurve> curve = ParamCurve(clip, p.prop);
+                REQUIRE(curve.has_value());
+                if (i == 1 && std::string(p.prop) == "alpha") {
+                    // The global sequence plays it; the sequence holds one key.
+                    CHECK(curve->size() == 1);
+                    continue;
+                }
+                const bool exact = std::string(p.prop) == "visible" || std::string(p.prop) == "slot";
+                const auto tolerance = [exact](f32 v) { return exact ? 0.0f : RelativeTolerance(v); };
+                CheckCurve(*curve, w, times,
+                           [&](i32 ms) { return p.read(states[static_cast<usize>(ms - w.startMs)][i], unitScale); },
+                           tolerance);
+            }
+        }
+    }
+
+    // Wisp's alpha on global sequence 0, against the adapter driven by the global clock.
+    const json::Value& globals = ribbons.at(1).arrayOf("globalSequences");
+    REQUIRE(globals.size() == 1);
+    const std::optional<UnityCurve> alpha = ParamCurve(globals.at(0), "alpha");
+    REQUIRE(alpha.has_value());
+    CHECK_FALSE(ParamCurve(globals.at(0), "above").has_value());
+    CHECK_FALSE(ParamCurve(ribbons.at(0).arrayOf("globalSequences").at(0), "alpha").has_value());
+    const SeqWindow gw{0, 700};
+    std::vector<i32> gtimes;
+    for (i32 ms = 0; ms <= 700; ++ms)
+        gtimes.push_back(ms);
+    CheckCurve(*alpha, gw, gtimes,
+               [&](i32 ms) {
+                   const ClipRef ref{0, 0};
+                   PoseRequest request = PoseRequest::OneClip(ref);
+                   request.globalTimeMs = ms;
+                   request.holdGlobalEnd = true;
+                   return adapter.Evaluate(request).ribbonStates[1].alpha;
+               },
+               RelativeTolerance);
+}
+
+TEST_CASE("ribbon statics come from the renderer", "[unity][ribbon]") {
+    TempDir temp;
+    const mdx::Model model = uf::RibbonEffect();
+    const RibbonExport x = ExportRibbons(model, temp.path);
+    CHECK(x.doc.u32Of("schemaVersion") == 3);
+    const json::Value& ribbons = x.doc.arrayOf("ribbons");
+    REQUIRE(ribbons.size() == 2);
+    const f32 unitScale = UnityExportOptions{}.unitScale;
+    const json::Value& trail = ribbons.at(0);
+    CHECK(trail.stringOf("name") == "Trail");
+    CHECK(trail.stringOf("node") == "Trail");
+    CHECK(trail.stringOf("mode") == "Add");
+    CHECK(trail.numberOf("shaderMode") == 1);
+    CHECK(trail.numberOf("texture") == 0);
+    CHECK(trail.u32Of("rows") == 2);
+    CHECK(trail.u32Of("cols") == 3);
+    CHECK(trail.numberOf("rate") == Approx(30.0));
+    CHECK(trail.numberOf("lifeSpan") == Approx(0.6));
+    // Positive falls: Warcraft III pulls edges down by gravity (gravitySign -1).
+    CHECK(trail.numberOf("gravity") == Approx(50.0 * unitScale));
+    CHECK(trail.stringOf("template") == "Ribbon_Add_" + std::to_string(trail.u32Of("tier")));
+    const json::Value& wisp = ribbons.at(1);
+    CHECK(wisp.stringOf("mode") == "Blend");
+    CHECK(wisp.numberOf("shaderMode") == 0);
+    // The simulation floors the record's 0.1 s.
+    CHECK(wisp.numberOf("lifeSpan") == Approx(0.25));
+    CHECK(wisp.numberOf("gravity") == 0.0);
+    CHECK(HasLine(x.report, "ribbon Trail: " + GammaReportLine(renderer::bls::GxMatAlpha::Add, 0.16f)));
+    CHECK(HasLine(x.report, "ribbon Wisp: " + GammaReportLine(renderer::bls::GxMatAlpha::Blend, 0.16f)));
+}
+
+TEST_CASE("ribbon modes follow the layer blend", "[unity][ribbon]") {
+    namespace bls = renderer::bls;
+    const std::pair<const char*, i32> want[] = {{"Opaque", 0}, {"AlphaKey", 2}, {"Blend", 0},   {"Add", 1},
+                                                {"Add", 1},    {"Modulate", 3}, {"Modulate2X", 4}};
+    for (u32 mode = 0; mode < 7; ++mode) {
+        INFO("filter mode " << mode);
+        TempDir temp;
+        const RibbonExport x = ExportRibbons(uf::RibbonModeEffect(mode), temp.path);
+        const json::Value& r = x.doc.arrayOf("ribbons").at(0);
+        CHECK(r.stringOf("mode") == want[mode].first);
+        CHECK(r.stringOf("mode") ==
+              GxAlphaName(bls::FromMdxLayer(MapFilterMode(static_cast<i32>(mode)), 0, bls::GxShaderID::SD).alpha));
+        CHECK(r.numberOf("shaderMode") == want[mode].second);
+        CHECK(HasLine(x.report, "ribbon Mode: opaque, drawn with an alpha clip at 4/255 in Unity") == (mode == 0));
+    }
+}
+
+TEST_CASE("ribbon reference equals a hand-driven RibbonEmitter", "[unity][ribbon]") {
+    namespace ribbon = renderer::ribbon;
+    const mdx::Model model = uf::RibbonEffect();
+    io::MdxModelAdapter adapter{uf::RibbonEffect()};
+    UnityReport report;
+    const UnitySpace space{UnityExportOptions{}.unitScale};
+    UnityNodeTable table;
+    const std::vector<UnityRibbon> ribbons = BuildRibbons(adapter, table, space, report);
+    const RibbonReferenceSet ref = SimulateRibbonReference(adapter, ribbons, space);
+    REQUIRE(ref.sequences.size() == model.sequences.size());
+    const SeqWindow stand{333, 1333};
+    const RibbonSequenceReference& seq = ref.sequences[1];
+    CHECK(seq.loop);
+    // Two loops of Stand at 60 steps a second.
+    REQUIRE(seq.ribbons.size() == 2);
+    REQUIRE(seq.ribbons[0].edges.size() == 120);
+    std::vector<ribbon::RibbonEmitter> sims;
+    for (const RibbonEmitterConfig& cfg : adapter.GetRibbonConfigs())
+        sims.emplace_back(ribbon::DescFromWc3Config(cfg));
+    for (u32 step = 0; step < 120; ++step) {
+        const i32 elapsed = static_cast<i32>(std::lround((step + 1) * 1000.0 / 60.0));
+        const ClipRef ref{1, stand.startMs + elapsed % 1000};
+        PoseRequest request = PoseRequest::OneClip(ref);
+        request.globalTimeMs = elapsed;
+        const auto states = adapter.Evaluate(request).ribbonStates;
+        for (usize i = 0; i < sims.size(); ++i) {
+            sims[i].SetState(ribbon::ToRibbonState(states[i], {}));
+            sims[i].Update(1.0f / 60.0f);
+            CHECK(seq.ribbons[i].edges[step] == sims[i].Edges().size());
+            if (step % kRibbonSampleEvery == 0) {
+                const RibbonSample& sample = seq.ribbons[i].samples[step / kRibbonSampleEvery];
+                REQUIRE(sample.top.size() == sims[i].Edges().size());
+                for (usize k = 0; k < sample.top.size(); ++k) {
+                    const Vector3f top = ToUnityPosition(space, sims[i].Edges()[k].top);
+                    CHECK(sample.top[k].x == top.x);
+                    CHECK(sample.top[k].y == top.y);
+                    CHECK(sample.top[k].z == top.z);
+                    CHECK(sample.age[k] == sims[i].Edges()[k].age);
+                }
+            }
+        }
+    }
+    // Trail hides over 800-1000 and lays nothing then; Wisp keeps (200 + 60) * 0.25 edges or so.
+    CHECK(seq.ribbons[1].peak >= 60u);
+    CHECK(seq.ribbons[1].peak <= 70u);
+}
+
+TEST_CASE("ribbon tier covers the peak and the per-tick head", "[unity][ribbon]") {
+    TempDir temp;
+    const RibbonExport x = ExportRibbons(uf::RibbonEffect(), temp.path);
+    REQUIRE(x.doc.find("ribbonBudget") != nullptr);
+    const json::Value& budget = *x.doc.find("ribbonBudget");
+    const json::Value& list = budget.arrayOf("ribbons");
+    REQUIRE(list.size() == 2);
+    for (usize i = 0; i < 2; ++i) {
+        const json::Value& r = x.doc.arrayOf("ribbons").at(i);
+        const f64 need = 1.15 * std::max<f64>(list.at(i).numberOf("peak"),
+                                               (r.numberOf("rate") + 60.0) * r.numberOf("lifeSpan") + 2.0);
+        CHECK(r.u32Of("tier") >= need);
+        CHECK(list.at(i).u32Of("tier") == r.u32Of("tier"));
+    }
+    CHECK(budget.u32Of("strips") == 2);
+    bool line = false;
+    for (const std::string& l : x.report)
+        line = line || l.rfind("budget ribbons: peak ", 0) == 0;
+    CHECK(line);
+}
+
+TEST_CASE("a ribbon above the top tier warns", "[unity][ribbon]") {
+    TempDir temp;
+    mdx::Model model = uf::RibbonModeEffect(2);
+    model.ribbonEmitters[0].emissionRate = 5000;
+    model.ribbonEmitters[0].lifespan = 2.0f;
+    const RibbonExport x = ExportRibbons(model, temp.path);
+    CHECK(x.doc.arrayOf("ribbons").at(0).u32Of("tier") == 8192);
+    bool line = false;
+    for (const std::string& l : x.report)
+        line = line || (l.rfind("ribbon Mode: needs ", 0) == 0 && l.find("above the largest tier") != std::string::npos);
+    CHECK(line);
+}
+
+TEST_CASE("ribbon reference is written with the flag", "[unity][ribbon]") {
+    TempDir temp;
+    UnityExportOptions options;
+    options.reference = true;
+    ExportRibbons(uf::RibbonEffect(), temp.path, options);
+    const json::Value ref = ReadJson(temp.path / "quad.reference.json");
+    REQUIRE(ref.find("ribbons") != nullptr);
+    const json::Value& ribbons = *ref.find("ribbons");
+    CHECK(ribbons.u32Of("sampleEvery") == kRibbonSampleEvery);
+    const json::Value& stand = ribbons.arrayOf("sequences").at(1);
+    CHECK(stand.stringOf("name") == "Stand");
+    const json::Value& trail = stand.arrayOf("ribbons").at(0);
+    CHECK(trail.stringOf("name") == "Trail");
+    CHECK(trail.arrayOf("edges").size() == 120);
+    CHECK(trail.arrayOf("samples").size() == 20);
 }

@@ -4,6 +4,8 @@
 #include "unity_materials.h"
 #include "unity_nodes.h"
 #include "unity_particle_sim.h"
+#include "unity_ribbon_sim.h"
+#include "unity_ribbons.h"
 #include "unity_report.h"
 #include "unity_space.h"
 
@@ -103,10 +105,8 @@ u64 PngTexelBytes(const std::vector<u8>& png) {
     return u64{be32(16)} * be32(20) * 4;
 }
 
-/// Ribbons, PE1 emitters and events are not exported yet; each node says so.
+/// PE1 emitters and events are not exported yet; each node says so.
 void ReportUnexportedNodes(const mdx::Model& model, UnityReport& report) {
-    for (const auto& emitter : model.ribbonEmitters)
-        report.Add("node", "ribbon " + emitter.node.name, "not exported in stage 1");
     for (const auto& emitter : model.particleEmitters)
         report.Add("node", "PE1 " + emitter.node.name, "not exported in stage 1");
     for (const auto& event : model.eventObjects)
@@ -378,7 +378,7 @@ UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityEx
     }
 
     json::Value doc = json::Value::object();
-    doc.set("schemaVersion", json::Value::number(2));
+    doc.set("schemaVersion", json::Value::number(3));
     doc.set("generator", json::Value::string("WhiteoutFlakes"));
     doc.set("unitScale", json::Value::number(options.unitScale));
     // The FBX writer states V upward (`1 - v`, WhiteoutLib fbx_export.cpp:613).
@@ -403,6 +403,11 @@ UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityEx
     AssignTiers(emitters, reference, report);
     doc.set("emitters", EmittersJson(emitters));
     ReportBudget(emitters, reference, textureBytes, report, doc);
+    std::vector<UnityRibbon> ribbons = BuildRibbons(*adapter, nodeTable, space, report, options);
+    const RibbonReferenceSet ribbonReference = SimulateRibbonReference(*adapter, ribbons, space, options);
+    AssignRibbonTiers(ribbons, ribbonReference, report);
+    doc.set("ribbons", RibbonsJson(ribbons));
+    doc.set("ribbonBudget", RibbonBudget(ribbons, ribbonReference, report));
     doc.set("cameras", CamerasJson(source, const_cast<io::MdxModelAdapter*>(adapter)->GetCameraPresets(), space, report));
     json::Value lines = json::Value::array();
     std::string reportText;
@@ -419,7 +424,9 @@ UnityExportResult ExportModelAsUnity(const ExportSubject& subject, const UnityEx
     const std::filesystem::path referencePath =
         subject.outPath / io::FsPathFromUtf8(subject.modelName + ".reference.json");
     if (options.reference) {
-        if (!WriteText(referencePath, json::Write(ReferenceJson(reference, emitters)))) {
+        json::Value referenceDoc = ReferenceJson(reference, emitters);
+        referenceDoc.set("ribbons", RibbonReferenceJson(ribbonReference, ribbons));
+        if (!WriteText(referencePath, json::Write(referenceDoc))) {
             result.error = "could not write the reference";
             return result;
         }

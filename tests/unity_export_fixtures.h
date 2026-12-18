@@ -976,4 +976,96 @@ inline mdx::Model Pe2CompareEffect() {
     return model;
 }
 
+/// A material with one layer of MDX filter mode @p filterMode on texture 0.
+inline mdx::Material FixtureRibbonMaterial(u32 filterMode) {
+    mdx::Material material;
+    mdx::Layer layer;
+    layer.filterMode = static_cast<mdx::Layer::FilterMode>(filterMode);
+    layer.textureId = 0;
+    layer.alpha = 1.0f;
+    material.layers.push_back(layer);
+    return material;
+}
+
+inline mdx::RibbonEmitter FixtureRibbon(const char* name, u32 objectId, u32 parentId, u32 materialId) {
+    mdx::RibbonEmitter rb;
+    rb.node.name = name;
+    rb.node.objectId = objectId;
+    rb.node.parentId = parentId;
+    rb.node.type = mdx::Node::NodeType::RibbonEmitter;
+    rb.heightAbove = 20.0f;
+    rb.heightBelow = 10.0f;
+    rb.alpha = 0.8f;
+    rb.color = Vector3f{1.0f, 0.5f, 0.25f};
+    rb.lifespan = 0.6f;
+    rb.emissionRate = 30;
+    rb.rows = 2;
+    rb.columns = 3;
+    rb.materialId = materialId;
+    rb.gravity = 50.0f;
+    rb.textureSlot = 1;
+    return rb;
+}
+
+/// QuadEffect with global sequence 0 (700 ms) and, under the root:
+///   - bone `Swing` (1), turning 90 degrees about z and sliding along x over
+///     Stand, and under it the Additive ribbon `Trail` (2), rows 2, columns 3,
+///     with above (Linear), below (Hermite), alpha (Linear), colour (Linear,
+///     blue first), slot (stepped 0 -> 4 -> 5) and visibility (a zero in the
+///     middle) keyed over Stand alone;
+///   - the Blend ribbon `Wisp` (3), lifespan 0.1 (the simulation floors it),
+///     rate 200, no gravity, its alpha on the global sequence.
+inline mdx::Model RibbonEffect() {
+    using I = mdx::InterpolationType;
+    mdx::Model model = QuadEffect();
+    model.globalSequences = {700};
+    model.materials.push_back(FixtureRibbonMaterial(3));
+    model.materials.push_back(FixtureRibbonMaterial(2));
+
+    mdx::Bone swing;
+    swing.node.name = "Swing";
+    swing.node.objectId = 1;
+    swing.node.parentId = 0;
+    swing.node.type = mdx::Node::NodeType::Bone;
+    swing.node.rotationTracks = FixtureTrack<Quaternion>(I::Linear, {333, 833, 1333},
+                                                         {Quaternion{0, 0, 0, 1}, AxisAngle({0, 0, 1}, 90),
+                                                          Quaternion{0, 0, 0, 1}});
+    swing.node.translationTracks =
+        FixtureTrack<Vector3f>(I::Linear, {333, 1333}, {Vector3f{0, 0, 0}, Vector3f{80, 0, 20}});
+    model.bones.push_back(swing);
+
+    mdx::RibbonEmitter trail = FixtureRibbon("Trail", 2, 1, 1);
+    trail.heightAboveTracks = FixtureTrack<f32>(I::Linear, {333, 1333}, {10.0f, 40.0f});
+    trail.heightBelowTracks = FixtureTrack<f32>(I::Hermite, {333, 900, 1333}, {5.0f, 25.0f, 8.0f},
+                                                {0.0f, 30.0f, -10.0f}, {12.0f, 30.0f, 0.0f});
+    trail.alphaTracks = FixtureTrack<f32>(I::Linear, {333, 1333}, {1.0f, 0.2f});
+    trail.colorTracks = FixtureTrack<Vector3f>(I::Linear, {333, 1333},
+                                               {Vector3f{0.1f, 0.5f, 0.9f}, Vector3f{0.7f, 0.3f, 0.0f}});
+    trail.textureSlotTracks = FixtureTrack<u32>(I::None, {333, 600, 900}, {0u, 4u, 5u});
+    trail.visibilityTracks = FixtureTrack<f32>(I::None, {333, 800, 1000}, {1.0f, 0.0f, 1.0f});
+    model.ribbonEmitters.push_back(trail);
+
+    mdx::RibbonEmitter wisp = FixtureRibbon("Wisp", 3, 0, 2);
+    wisp.lifespan = 0.1f;
+    wisp.emissionRate = 200;
+    wisp.gravity = 0.0f;
+    wisp.rows = 1;
+    wisp.columns = 1;
+    wisp.alphaTracks = FixtureTrack<f32>(I::Linear, {0, 350, 700}, {0.1f, 1.0f, 0.1f});
+    wisp.alphaTracks.globalSequenceId = 0;
+    model.ribbonEmitters.push_back(wisp);
+
+    model.pivotPoints = {Vector3f{0, 0, 0}, Vector3f{0, 0, 30}, Vector3f{40, 0, 30}, Vector3f{-10, 5, 15}};
+    return model;
+}
+
+/// QuadEffect with one ribbon under the root of MDX filter mode @p filterMode.
+inline mdx::Model RibbonModeEffect(u32 filterMode) {
+    mdx::Model model = QuadEffect();
+    model.materials.push_back(FixtureRibbonMaterial(filterMode));
+    model.ribbonEmitters.push_back(FixtureRibbon("Mode", 1, 0, 1));
+    model.pivotPoints.push_back(Vector3f{0, 0, 10});
+    return model;
+}
+
 } // namespace unity_fixtures
