@@ -52,10 +52,10 @@ bool EditWorkspace(const DocumentState& state) {
 
 } // namespace
 
-ViewNavigation::ViewNavigation(UiContext& ctx) : ctx_(ctx) {}
+ViewNavigation::ViewNavigation(UiContext& ctx) : ctx_(ctx), cameraInput_(ctx.app.CameraInput()) {}
 
 ViewNavigation::~ViewNavigation() {
-    ctx_.app.CameraInput().SetPivotSource({});
+    cameraInput_.SetPivotSource({});
 }
 
 void ViewNavigation::FrameAll(EffectStage& stage) {

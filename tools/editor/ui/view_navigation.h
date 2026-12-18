@@ -57,6 +57,8 @@ private:
     void DrawPivot(const renderer::Camera& viewed);
 
     UiContext& ctx_;
+    // Camera input outlives the UI. ViewerApp's owning pointer may already be clear during teardown.
+    OrbitCameraInput& cameraInput_;
     bool frameRequested_ = false;
 };
 
