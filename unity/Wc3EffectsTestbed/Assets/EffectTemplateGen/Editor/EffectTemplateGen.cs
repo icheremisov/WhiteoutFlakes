@@ -271,6 +271,8 @@ public static class EffectTemplateGen
         Place(fn, -400, 0);
         graph.AddNode(fn);
 
+        ConnectWorldPosition(graph, fn);
+
         var uv = new UVNode();
         Place(uv, -800, 0);
         graph.AddNode(uv);
@@ -298,6 +300,15 @@ public static class EffectTemplateGen
         graph.ValidateGraph();
         FileUtilities.WriteShaderGraphToDisk(ParticleGraph, graph);
         AssetDatabase.ImportAsset(ParticleGraph, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+    }
+
+    static void ConnectWorldPosition(GraphData graph, CustomFunctionNode fn)
+    {
+        fn.AddSlot(new Vector3MaterialSlot(10, "World Position", "positionWS", SlotType.Input, Vector3.zero));
+        var position = new PositionNode();
+        Place(position, -800, 600);
+        graph.AddNode(position);
+        graph.Connect(position.GetSlotReference(0), fn.GetSlotReference(10));
     }
 
     static void Place(AbstractMaterialNode node, float x, float y)

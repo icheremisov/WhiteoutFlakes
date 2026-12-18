@@ -53,6 +53,7 @@ Shader "EffectKit/Layer"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
             #include "Packages/com.icheremisov.effect-kit/Shaders/FxGamma.hlsl"
+            #include "Packages/com.icheremisov.effect-kit/Shaders/FxFog.hlsl"
 
             TEXTURE2D(_MainTex);
             SAMPLER(sampler_MainTex);
@@ -87,6 +88,7 @@ Shader "EffectKit/Layer"
                 float4 positionCS : SV_POSITION;
                 float2 uv : TEXCOORD0;
                 float4 color : TEXCOORD1;
+                float3 positionWS : TEXCOORD2;
             };
 
             // uv' = ((uv + T - 0.5)·S)·R + 0.5 in source's own V; R rotates (u, v, 0).
@@ -105,7 +107,8 @@ Shader "EffectKit/Layer"
             Varyings Vert(Attributes v)
             {
                 Varyings o;
-                o.positionCS = TransformObjectToHClip(v.positionOS.xyz);
+                o.positionWS = TransformObjectToWorld(v.positionOS.xyz);
+                o.positionCS = TransformWorldToHClip(o.positionWS);
                 o.uv = FxUv(v.uv);
 
                 // The SD vertex colour in gamma. Modulate takes the alpha in red and no geoset
@@ -140,7 +143,11 @@ Shader "EffectKit/Layer"
                 clip(_GeosetAlpha * _LayerAlpha - 0.004);
                 float4 src = i.color * tex;
                 clip(src.a - _AlphaRef);
-                return FxLayerOutput(src.rgb, src.a, _B);
+                float4 result = FxLayerOutput(src.rgb, src.a, _B);
+                // Modulate and Modulate2X multiply the already fogged destination.
+                if (_GxAlpha < 3.5)
+                    result.rgb = FxApplyFog(result.rgb, i.positionWS);
+                return result;
             }
             ENDHLSL
         }

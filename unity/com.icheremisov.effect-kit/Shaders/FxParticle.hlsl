@@ -8,9 +8,10 @@
 // mode: 0 Blend, 1 Additive, 2 AlphaKey, 3 Modulate, 4 Mod2X.
 
 #include "Packages/com.icheremisov.effect-kit/Shaders/FxGamma.hlsl"
+#include "Packages/com.icheremisov.effect-kit/Shaders/FxFog.hlsl"
 
 void FxParticleFrag_float(UnityTexture2D tex, float2 uv, float3 rgb, float alpha, float cell, float2 flipBook,
-                           float gammaB, float mode, out float3 Color, out float Alpha)
+                           float gammaB, float mode, float3 positionWS, out float3 Color, out float Alpha)
 {
     // source cells run row by row from the image top; the quad's top edge is the cell's top.
     float cols = max(flipBook.x, 1.0);
@@ -29,6 +30,8 @@ void FxParticleFrag_float(UnityTexture2D tex, float2 uv, float3 rgb, float alpha
     // Additive, Modulate and Mod2X write alpha 1: the material's Additive is SrcAlpha One and
     // its Multiply is lerp(1, c, a), so the colour alone must carry the mode.
     Color = FxModeColor(src.rgb, src.a, gammaB, mode == 1.0, mode == 4.0);
+    if (mode < 3.0)
+        Color = FxApplyFog(Color, positionWS);
     Alpha = mode == 1.0 || mode >= 3.0 ? 1.0 : src.a;
 }
 

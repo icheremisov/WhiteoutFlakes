@@ -122,7 +122,11 @@ and lifetime estimate. A legacy whole-effect peak is used only when all sources 
 
 ## Layer limitations
 
-- Fog is not applied; UNFOGGED is exported but ignored.
+- Mesh layers, sprites and ribbons pass linear RGB and fragment world position to `FxApplyFog` in
+  `Shaders/FxFog.hlsl`. The default returns RGB unchanged. When embedding the package, keep this file
+  as a project adapter and preserve it when updating. Apply the project's fog without adding light
+  to black additive pixels. Alpha stays unchanged. Multiply modes use the already fogged background.
+  This hook is independent of the source model's UNFOGGED flag.
 - There is no DepthOnly/DepthNormals pass, so opaque layers do not reach the depth texture, SSAO or soft particles.
 - Mod2X needs an HDR colour target (values > 1).
 - Team colour is baked into the PNGs at export (viewer/CLI option); the importer cannot change it.
