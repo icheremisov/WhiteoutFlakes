@@ -2249,6 +2249,7 @@ add_library(WhiteoutFlakesConvert STATIC
     tools/editor/export/unity/unity_particle_sim.cpp
     tools/editor/export/unity/unity_report.cpp
     tools/editor/export/unity/unity_space.cpp
+    tools/editor/export/unity/unity_visibility.cpp
     tools/editor/export/obj_export.cpp
     # "Export ▸ 3D Print": the posed model as one closed solid, its stages over a draft
     # (PRINT_EXPORT_DESIGN.md §4).
