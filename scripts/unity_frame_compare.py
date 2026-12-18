@@ -109,20 +109,20 @@ def dilate(m, r):
 # same cell (frame 51: 198.9 of 255) and no gate could tell that from a bug. The grid stays in the
 # report as information. The noise floor to calibrate against is Unity against Unity with two seeds
 # (Wc3CaptureRunner -seed), see the status doc.
-# UNCALIBRATED: these defaults are placeholders until Pe2CompareEffect's frames are captured on the
-# Mac (stage 2 Task 9; docs/superpowers/2026-12-18-unity-vfx-export-status.md). Calibrate as
-# stage 1 did: find the cause of each first failure, then set each gate to the worst frame x 1.25
-# (IoU: 1 - (1 - worst) x 1.25) and write here which frames it came from. The run prints those
-# suggestions.
+# CALIBRATED on Pe2CompareEffect/Stand (2026-12-18, Mac, 60 frames, 512x512, viewer vs Unity -seed 1):
+# no frame offset (mean IoU 0.742); IoU min 0.652 (#22); colour max 54.68 (#21, mean 129 121 96 vs
+# 184 154 125) and luma histogram L1 0.594 (#17), both over 11-frame windows. Unity -seed 1 against -seed 2,
+# the noise floor: colour max 39.11 (#21), histogram max 0.470 (#21), 1.40x and 1.27x of the viewer run
+# (under 1.5x, so these are random draws); the gates take the worse run x 1.25: colour 68.4, histogram 0.743.
 STATS_BACKGROUND = np.array([0x28, 0x28, 0x28], dtype=np.float64)  # the capture recipe's 0x282828
 STATS_MASK_STEP = 6.0  # a pixel is covered when a channel is more than 6/255 off the background
 STATS_GRID = 4
 STATS_MIN_CELL_PX = 16  # a grid cell with fewer covered pixels has no mean worth comparing
 STATS_HIST_BINS = 32
 STATS_WINDOW = 5  # frames on each side pooled into the colour and histogram of a frame
-DEFAULT_MIN_IOU = 0.6
-DEFAULT_MAX_COLOR = 32.0
-DEFAULT_MAX_HIST = 0.5
+DEFAULT_MIN_IOU = 0.566
+DEFAULT_MAX_COLOR = 68.4
+DEFAULT_MAX_HIST = 0.743
 # The calibration hint proposes the worst frame with a 25% margin, clamped to each metric's range, and no gate
 # at all when that gate would be past these limits: a min IoU under 0.2, a colour gate over half of 255 or a
 # histogram gate over half of 2 lets plainly different frames through, and the first thing to fix is then
