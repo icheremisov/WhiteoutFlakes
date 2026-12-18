@@ -86,12 +86,45 @@ namespace Wc3Effects
             public EmitterParams[] globalSequences = Array.Empty<EmitterParams>();
         }
 
+        /// <summary>Live parameters of a ribbon during one sequence; a curve with no keys was not exported.</summary>
+        [Serializable]
+        public class RibbonParams
+        {
+            /// <summary>Unity metres.</summary>
+            public AnimationCurve above = new(), below = new();
+            public AnimationCurve alpha = new(), colorR = new(), colorG = new(), colorB = new(), slot = new(), visible = new();
+        }
+
+        [Serializable]
+        public class Ribbon
+        {
+            public string name;
+            /// <summary>The ribbon's GameObject, as a transform path from the prefab root.</summary>
+            public string path;
+            /// <summary>The VFX template; the ribbon has no VisualEffect when it was not found.</summary>
+            public string template;
+            /// <summary>The blend of its material, as the exporter names it: Opaque, AlphaKey, Blend, Add, Modulate, Modulate2X.</summary>
+            public string mode;
+            public int shaderMode, rows, cols, priorityPlane, tier;
+            /// <summary>Edges a second.</summary>
+            public float rate;
+            /// <summary>The simulated life span: the model's, at least 0.25 s.</summary>
+            public float lifeSpan;
+            /// <summary>Unity metres a second squared, positive falling.</summary>
+            public float gravity;
+            /// <summary>One per <see cref="Wc3EffectData.sequences"/> entry.</summary>
+            public RibbonParams[] sequences = Array.Empty<RibbonParams>();
+            /// <summary>One per <see cref="Wc3EffectData.globalSequences"/> entry, same index.</summary>
+            public RibbonParams[] globalSequences = Array.Empty<RibbonParams>();
+        }
+
         public float unitScale;
         public float gammaBackground;
         public Sequence[] sequences = Array.Empty<Sequence>();
         /// <summary>Each runs on its own clock and loops.</summary>
         public Sequence[] globalSequences = Array.Empty<Sequence>();
         public Emitter[] emitters = Array.Empty<Emitter>();
+        public Ribbon[] ribbons = Array.Empty<Ribbon>();
         public Layer[] layers = Array.Empty<Layer>();
         public BillboardNode[] billboards = Array.Empty<BillboardNode>();
         public CameraInfo[] cameras = Array.Empty<CameraInfo>();

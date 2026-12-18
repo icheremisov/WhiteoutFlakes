@@ -8,7 +8,7 @@ namespace Wc3Effects
 {
     /// <summary>
     /// The effect's clock: one sequence on layer 0 of a manually evaluated graph, each global
-    /// sequence on a layer above it with its own looping time. Steps its PE2 emitters on the same clock.
+    /// sequence on a layer above it with its own looping time. Steps its PE2 emitters and ribbons on the same clock.
     /// </summary>
     public class Wc3EffectPlayer : MonoBehaviour
     {
@@ -46,6 +46,7 @@ namespace Wc3Effects
         bool draining;
         float drained, drainLimit;
         Wc3EmitterBinder[] binders;
+        Wc3RibbonSource[] ribbons;
         Renderer[] promotable;
         MaterialPropertyBlock block;
 
@@ -158,7 +159,8 @@ namespace Wc3Effects
             if (seconds <= 0)
                 return;
             // A drained effect goes on the step after its last particle died, so the particles are gone first.
-            if (draining && (binders.All(b => b == null || b.Spent) || drained >= drainLimit))
+            if (draining && ((binders.All(b => b == null || b.Spent) && ribbons.All(r => r == null || r.Spent))
+                             || drained >= drainLimit))
             {
                 Finish();
                 return;
@@ -166,6 +168,9 @@ namespace Wc3Effects
             foreach (var binder in binders)
                 if (binder != null)
                     binder.Step(seconds);
+            foreach (var ribbon in ribbons)
+                if (ribbon != null)
+                    ribbon.Step(seconds);
         }
 
         void Drain()
@@ -177,8 +182,11 @@ namespace Wc3Effects
             foreach (var binder in binders)
                 if (binder != null && binder.Emitter != null)
                     drainLimit = Mathf.Max(drainLimit, binder.Emitter.lifeSpan);
+            foreach (var ribbon in ribbons)
+                if (ribbon != null && ribbon.Ribbon != null)
+                    drainLimit = Mathf.Max(drainLimit, ribbon.Ribbon.lifeSpan);
             drainLimit += 0.5f;
-            if (binders.Length == 0)
+            if (binders.Length == 0 && ribbons.Length == 0)
                 Finish();
         }
 
@@ -213,6 +221,7 @@ namespace Wc3Effects
             if (graph.IsValid())
                 return;
             binders = GetComponentsInChildren<Wc3EmitterBinder>(true);
+            ribbons = GetComponentsInChildren<Wc3RibbonSource>(true);
             graph = PlayableGraph.Create(name + ".Wc3EffectPlayer");
             graph.SetTimeUpdateMode(DirectorUpdateMode.Manual);
             if (!TryGetComponent(out Animator animator))
