@@ -102,6 +102,13 @@ def dilate(m, r):
 
 # --stats: particles (spec 7.4). The viewer and Unity draw different random particles, so frames
 # compare by what they cover and by their colours in the large, not pixel by pixel.
+# Colour and histogram are distribution-level: each side's covered pixels, pooled over a window of
+# 2 x --window + 1 frames around the frame. The first Mac run (2026-12-18) compared mean colours per
+# cell of a 4x4 grid: with Pe2CompareEffect's ~40 particles a cell holds one to three of them, each a
+# pure flipbook cell (red, green, blue, white by age), so two random draws gave green against red in the
+# same cell (frame 51: 198.9 of 255) and no gate could tell that from a bug. The grid stays in the
+# report as information. The noise floor to calibrate against is Unity against Unity with two seeds
+# (Wc3CaptureRunner -seed), see the status doc.
 # UNCALIBRATED: these defaults are placeholders until Pe2CompareEffect's frames are captured on the
 # Mac (stage 2 Task 9; docs/superpowers/2026-12-18-unity-vfx-export-status.md). Calibrate as
 # stage 1 did: find the cause of each first failure, then set each gate to the worst frame x 1.25
@@ -112,6 +119,7 @@ STATS_MASK_STEP = 6.0  # a pixel is covered when a channel is more than 6/255 of
 STATS_GRID = 4
 STATS_MIN_CELL_PX = 16  # a grid cell with fewer covered pixels has no mean worth comparing
 STATS_HIST_BINS = 32
+STATS_WINDOW = 5  # frames on each side pooled into the colour and histogram of a frame
 DEFAULT_MIN_IOU = 0.6
 DEFAULT_MAX_COLOR = 32.0
 DEFAULT_MAX_HIST = 0.5
@@ -159,28 +167,55 @@ def grid_color(a, b, ma, mb, grid=STATS_GRID, min_px=STATS_MIN_CELL_PX):
     return worst, cells
 
 
-def luma(img):
-    return img @ np.array([0.2126, 0.7152, 0.0722])
+LUMA_WEIGHTS = np.array([0.2126, 0.7152, 0.0722])
 
 
-def hist_distance(a, b, ma, mb, bins=STATS_HIST_BINS):
-    """L1 distance (0..2) of the normalised luma histograms of a over its own mask ma and b over mb.
-    0.0 when neither covers anything, 2.0 when only one does."""
-    if not ma.any() and not mb.any():
+def summary(img, mask, bins=STATS_HIST_BINS):
+    """What a frame contributes to the pooled metrics: covered pixel count, their RGB sum, their luma histogram."""
+    px = img[mask]
+    hist, _ = np.histogram(px @ LUMA_WEIGHTS, bins=bins, range=(0, 256))
+    return {"n": int(px.shape[0]), "rgb": px.sum(0) if px.size else np.zeros(3), "hist": hist.astype(np.float64)}
+
+
+def pool(summaries, n, window):
+    """The summaries of frames n - window .. n + window that exist, added up."""
+    lo, hi = max(0, n - window), min(len(summaries), n + window + 1)
+    part = summaries[lo:hi]
+    return {"n": sum(s["n"] for s in part), "rgb": sum(s["rgb"] for s in part),
+            "hist": sum(s["hist"] for s in part)}
+
+
+def mean_color(p):
+    return p["rgb"] / p["n"] if p["n"] else None
+
+
+def pooled_color(pa, pb):
+    """Largest channel difference of the mean colours of the covered pixels: 0 when neither covers anything,
+    255 when only one does."""
+    ca, cb = mean_color(pa), mean_color(pb)
+    if ca is None and cb is None:
         return 0.0
-    if not ma.any() or not mb.any():
+    if ca is None or cb is None:
+        return 255.0
+    return float(np.abs(ca - cb).max())
+
+
+def pooled_hist(pa, pb):
+    """L1 distance (0..2) of the normalised luma histograms: 0 when neither covers anything, 2 when only one does."""
+    if not pa["n"] and not pb["n"]:
+        return 0.0
+    if not pa["n"] or not pb["n"]:
         return 2.0
-    ha, _ = np.histogram(luma(a[ma]), bins=bins, range=(0, 256))
-    hb, _ = np.histogram(luma(b[mb]), bins=bins, range=(0, 256))
-    return float(np.abs(ha / ha.sum() - hb / hb.sum()).sum())
+    return float(np.abs(pa["hist"] / pa["hist"].sum() - pb["hist"] / pb["hist"].sum()).sum())
 
 
 def frame_stats(a, b):
-    """The --stats metrics of one pair of frames, and their masks."""
+    """The per-frame part of the --stats metrics, the masks and the summaries the pooled metrics add up."""
     ma, mb = coverage(a), coverage(b)
-    color, cells = grid_color(a, b, ma, mb)
-    return {"iou": iou(ma, mb), "color": color, "cells": cells, "hist": hist_distance(a, b, ma, mb),
-            "viewer_px": int(np.count_nonzero(ma)), "unity_px": int(np.count_nonzero(mb))}, ma, mb
+    cell_color, cells = grid_color(a, b, ma, mb)
+    return ({"iou": iou(ma, mb), "cell_color": cell_color, "cells": cells,
+             "viewer_px": int(np.count_nonzero(ma)), "unity_px": int(np.count_nonzero(mb))},
+            ma, mb, summary(a, ma), summary(b, mb))
 
 
 def best_shift(masks_v, masks_u, max_shift=STATS_MAX_SHIFT):
@@ -231,6 +266,10 @@ def mask_image(ma, mb):
     return out
 
 
+def rgb_text(c):
+    return "-" if c is None else " ".join(f"{x:.0f}" for x in c)
+
+
 def failures(st, args):
     bad = []
     if st["iou"] < args.min_iou:
@@ -252,10 +291,12 @@ def stats_main(argv):
     ap.add_argument("--min-iou", type=float, default=DEFAULT_MIN_IOU,
                     help="intersection over union of the covered pixels")
     ap.add_argument("--max-color", type=float, default=DEFAULT_MAX_COLOR,
-                    help="largest channel difference (8-bit) of the mean colours of a 4x4 cell, each side "
-                         "averaged over what it covers there")
+                    help="largest channel difference (8-bit) of the mean colours of the covered pixels, each "
+                         "side over its own coverage in the frames of the window")
     ap.add_argument("--max-hist", type=float, default=DEFAULT_MAX_HIST,
-                    help="L1 distance (0..2) of the 32-bin luma histograms, each side over what it covers")
+                    help="L1 distance (0..2) of the 32-bin luma histograms of the covered pixels, pooled the same way")
+    ap.add_argument("--window", type=int, default=STATS_WINDOW,
+                    help="frames on each side pooled into a frame's colour and histogram (0: the frame alone)")
     args = ap.parse_args(argv)
 
     v, u = frames(args.viewer), frames(args.unity)
@@ -274,15 +315,17 @@ def stats_main(argv):
         return html.escape(os.path.relpath(Path(path).resolve(), report.parent))
 
     rows = []
-    masks_v, masks_u = [], []
+    masks_v, masks_u, sums_v, sums_u = [], [], [], []
     for n in sorted(v):
         a, b = load(v[n]), load(u[n])
         if a.shape != b.shape:
             print(f"frame {n}: size {a.shape} vs {b.shape}", file=sys.stderr)
             return 1
-        st, ma, mb = frame_stats(a, b)
+        st, ma, mb, sa, sb = frame_stats(a, b)
         masks_v.append(ma)
         masks_u.append(mb)
+        sums_v.append(sa)
+        sums_u.append(sb)
         mpath = mask_dir / f"mask_{n:04d}.png"
         Image.fromarray(mask_image(ma, mb)).save(mpath)
         rows.append((n, st, v[n], u[n], mpath))
@@ -293,6 +336,10 @@ def stats_main(argv):
         print("the viewer frames show no particles: nothing was compared", file=sys.stderr)
         return 1
 
+    for i, (n, st, *_) in enumerate(rows):
+        pa, pb = pool(sums_v, i, args.window), pool(sums_u, i, args.window)
+        st["color"], st["hist"] = pooled_color(pa, pb), pooled_hist(pa, pb)
+        st["mean_v"], st["mean_u"] = mean_color(pa), mean_color(pb)
     bad = {n: failures(st, args) for n, st, *_ in rows}
     shift, shift_iou, zero_iou = best_shift(masks_v, masks_u)
     if shift > 0:
@@ -312,16 +359,19 @@ def stats_main(argv):
            ".bad{outline:2px solid #e44}.ok{color:#8c8}.f{color:#f66}</style>",
            f"<h2>Viewer vs Unity, particles, {len(rows)} frames</h2>",
            f"<p>IoU min {worst_iou[1]['iou']:.3f} (#{worst_iou[0]}, gate {args.min_iou:g}); "
-           f"4x4 mean colour max {worst_color[1]['color']:.1f} (#{worst_color[0]}, gate {args.max_color:g}); "
+           f"mean colour max {worst_color[1]['color']:.1f} (#{worst_color[0]}, gate {args.max_color:g}); "
            f"luma histogram L1 max {worst_hist[1]['hist']:.3f} (#{worst_hist[0]}, gate {args.max_hist:g}); "
+           f"colour and histogram pooled over {2 * args.window + 1} frames; "
            f"failing frames: {sum(1 for x in bad.values() if x)}.<br>"
            f"Alignment: {html.escape(shift_text)}.<br>"
            "Columns: viewer | Unity | coverage (white both, red viewer only, blue Unity only).</p>"]
     for n, st, pa, pb, mpath in rows:
         cls = "f" if bad[n] else "ok"
         out.append(f"<div class='r{' bad' if bad[n] else ''}'><b>#{n:04d}</b> "
-                   f"<span class={cls}>IoU {st['iou']:.3f}<br>colour {st['color']:.1f} ({st['cells']} cells)<br>"
-                   f"hist {st['hist']:.3f}<br>px {st['viewer_px']} / {st['unity_px']}</span>"
+                   f"<span class={cls}>IoU {st['iou']:.3f}<br>colour {st['color']:.1f}<br>"
+                   f"mean {rgb_text(st['mean_v'])} / {rgb_text(st['mean_u'])}<br>"
+                   f"hist {st['hist']:.3f}<br>px {st['viewer_px']} / {st['unity_px']}<br>"
+                   f"4x4 cells (info) {st['cell_color']:.1f} ({st['cells']})</span>"
                    f"<img src='{rel(pa)}'><img src='{rel(pb)}'><img src='{rel(mpath)}'></div>")
     report.write_text("\n".join(out), encoding="utf-8")
 
@@ -329,7 +379,10 @@ def stats_main(argv):
           f"colour max {worst_color[1]['color']:.2f} (#{worst_color[0]})  "
           f"hist max {worst_hist[1]['hist']:.3f} (#{worst_hist[0]})")
     print(f"alignment: {shift_text}")
-    print(f"worst x {HINT_MARGIN:g} (calibration):")
+    print(f"colour and histogram pooled over {2 * args.window + 1} frames; mean colour viewer / unity at the "
+          f"worst colour frame #{worst_color[0]}: {rgb_text(worst_color[1]['mean_v'])} / "
+          f"{rgb_text(worst_color[1]['mean_u'])}")
+    print(f"worst x {HINT_MARGIN:g} (calibration; compare with a Unity-against-Unity run of two seeds first):")
     for line in calibration_hint(worst_iou[1]["iou"], worst_color[1]["color"], worst_hist[1]["hist"]):
         print(f"  {line}")
     print(f"report: {args.out}")

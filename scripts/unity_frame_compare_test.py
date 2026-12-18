@@ -72,17 +72,34 @@ class Metrics(unittest.TestCase):
         worst, cells = ufc.grid_color(a, blank().astype(np.float64), ufc.coverage(a), ufc.coverage(blank()))
         self.assertEqual(cells, 0)
 
-    def test_hist_distance(self):
+    def test_pooled_colour_and_histogram(self):
         a = square(blank(), 0, 0, 16, 16, (250, 250, 250)).astype(np.float64)
         b = square(blank(), 0, 0, 16, 16, (100, 100, 100)).astype(np.float64)
         c = square(blank(), 30, 30, 50, 50, (250, 250, 250)).astype(np.float64)
-        ma, mb, mc = ufc.coverage(a), ufc.coverage(b), ufc.coverage(c)
-        none = np.zeros(ma.shape, bool)
-        self.assertAlmostEqual(ufc.hist_distance(a, a, ma, ma), 0.0)
-        self.assertAlmostEqual(ufc.hist_distance(a, b, ma, mb), 2.0)
-        self.assertAlmostEqual(ufc.hist_distance(a, c, ma, mc), 0.0)  # same pixels elsewhere
-        self.assertEqual(ufc.hist_distance(a, b, none, none), 0.0)
-        self.assertEqual(ufc.hist_distance(a, b, ma, none), 2.0)
+        sa, sb, sc = (ufc.summary(x, ufc.coverage(x)) for x in (a, b, c))
+        empty = ufc.summary(blank().astype(np.float64), ufc.coverage(blank()))
+        self.assertAlmostEqual(ufc.pooled_color(sa, sc), 0.0)  # same colour elsewhere
+        self.assertAlmostEqual(ufc.pooled_hist(sa, sc), 0.0)
+        self.assertAlmostEqual(ufc.pooled_color(sa, sb), 150.0)
+        self.assertAlmostEqual(ufc.pooled_hist(sa, sb), 2.0)
+        self.assertEqual(ufc.pooled_color(empty, empty), 0.0)
+        self.assertEqual(ufc.pooled_hist(empty, empty), 0.0)
+        self.assertEqual(ufc.pooled_color(sa, empty), 255.0)
+        self.assertEqual(ufc.pooled_hist(sa, empty), 2.0)
+
+    def test_pool_adds_up_the_window(self):
+        red = square(blank(), 0, 0, 10, 10, (255, 0, 0)).astype(np.float64)
+        green = square(blank(), 0, 0, 10, 10, (0, 255, 0)).astype(np.float64)
+        sums = [ufc.summary(x, ufc.coverage(x)) for x in (red, green, red, green)]
+        p = ufc.pool(sums, 1, 1)  # frames 0-2: two red, one green
+        self.assertEqual(p["n"], 300)
+        np.testing.assert_allclose(ufc.mean_color(p), [170, 85, 0])
+        self.assertEqual(ufc.pool(sums, 0, 1)["n"], 200)  # clipped at the start
+        # A red frame and a green frame differ alone but agree pooled over both.
+        alone = ufc.pooled_color(ufc.pool(sums, 0, 0), ufc.pool(sums, 1, 0))
+        pooled = ufc.pooled_color(ufc.pool(sums[:2], 0, 1), ufc.pool(sums[2:], 0, 1))
+        self.assertEqual(alone, 255.0)
+        self.assertEqual(pooled, 0.0)
 
     def test_best_shift_finds_a_lagging_capture(self):
         def spot(n):
@@ -146,6 +163,16 @@ class StatsMain(unittest.TestCase):
         self.assertIn("above --max-color", err)
         self.assertIn("above --max-hist", err)
         code, err, _, _ = self.run_stats(v, u, "--max-color", "200", "--max-hist", "2")
+        self.assertEqual(code, 0, err)
+
+    def test_window_pools_neighbouring_frames(self):
+        red, green = (255, 0, 0), (0, 255, 0)
+        v = [square(blank(), 0, 0, 20, 20, c) for c in (red, green, red, green)]
+        u = [square(blank(), 0, 0, 20, 20, c) for c in (green, red, green, red)]
+        code, err, _, _ = self.run_stats(v, u, "--window", "0")
+        self.assertEqual(code, 1)
+        self.assertIn("above --max-color", err)
+        code, err, _, _ = self.run_stats(v, u, "--window", "5")
         self.assertEqual(code, 0, err)
 
     def test_report_shows_the_alignment(self):
