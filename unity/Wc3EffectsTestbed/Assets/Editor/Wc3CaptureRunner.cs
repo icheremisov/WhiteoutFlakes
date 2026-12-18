@@ -11,7 +11,9 @@ using Wc3Effects;
 
 // Renders one sequence of a fixture to PNG frames for scripts/unity_frame_compare.py.
 // Run: Unity -batchmode -projectPath <testbed> -executeMethod Wc3CaptureRunner.Capture
-//      -fixture CompareEffect -seq Stand -fps 30 -out <dir> [-frames N]   (never -nographics or -quit)
+//      -fixture CompareEffect -seq Stand -fps 30 -out <dir> [-frames N] [-warmup TICKS]
+//      (never -nographics or -quit). -warmup is the particle warm-up before frame 0 in 0.016 s ticks, default 24
+//      to match the viewer's headless capture (see Wc3CaptureDriver); 0 starts the particles at frame 0.
 // A fixture with emitters (Pe2CompareEffect) is captured in Play Mode by Wc3CaptureDriver, which steps the
 // emitters through the player and its binders and quits the editor when done; the rest render here.
 public static class Wc3CaptureRunner
@@ -72,6 +74,7 @@ public static class Wc3CaptureRunner
             driver.outDir = Path.GetFullPath(outDir);
             driver.fps = fps;
             driver.frameCount = frameCount;
+            driver.warmupTicks = Arg("-warmup") != null ? int.Parse(Arg("-warmup")) : Wc3CaptureDriver.ViewerWarmupTicks;
             EditorApplication.EnterPlaymode();
             return false;
         }
